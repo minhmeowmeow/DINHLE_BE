@@ -48,20 +48,38 @@ async function bootstrap() {
   // Production: chỉ cho phép domain chính thức
   // Development: thêm localhost
   const isProd = process.env.NODE_ENV === 'production';
-  const productionOrigins = [
+  const extraOrigins = [
+    process.env.FRONTEND_URL,
+    ...(process.env.CORS_ORIGINS || '').split(','),
+  ]
+    .map((o) => o?.trim().replace(/\/$/, ''))
+    .filter((o): o is string => Boolean(o));
+
+  const allowedOrigins = new Set([
+    'https://dinhle-fe.vercel.app',
     'https://badmintonhub-fe.vercel.app',
     'https://www.badmintonhub.tech',
     'https://badmintonhub.tech',
-  ];
-  const devOrigins = [
     'http://localhost:3000',
     'http://localhost:3001',
     'http://localhost:3002',
-    ...productionOrigins,
-  ];
+    ...extraOrigins,
+  ]);
 
   app.enableCors({
-    origin: isProd ? productionOrigins : true,
+    origin: isProd
+      ? (origin, callback) => {
+          if (
+            !origin ||
+            allowedOrigins.has(origin.replace(/\/$/, '')) ||
+            /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.vercel\.app$/i.test(origin)
+          ) {
+            callback(null, true);
+          } else {
+            callback(null, false);
+          }
+        }
+      : true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true,
