@@ -14,6 +14,8 @@ model Branch {
   code             String?          @unique @db.VarChar(8)
   name             String           @db.VarChar(100)
   address          String           @db.VarChar(255)
+  mapUrl           String?          @map("map_url") @db.VarChar(500)
+  displayOrder     Int?             @map("display_order")
   lat              Decimal          @db.Decimal(10, 6)
   lng              Decimal          @db.Decimal(10, 6)
   phone            String?          @db.VarChar(20)
@@ -127,6 +129,7 @@ model Court {
   description      String?
   hours            String?                   @default("06:00 - 22:00") @db.VarChar(20)
   available        Boolean                   @default(true)
+  archivedAt       DateTime?                 @map("archived_at") @db.Timestamptz(3)
   createdAt        DateTime                  @default(now()) @map("created_at")
   updatedAt        DateTime                  @default(now()) @updatedAt @map("updated_at")
   bookings         Booking[]

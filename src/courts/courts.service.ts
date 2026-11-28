@@ -20,6 +20,8 @@ import {
 } from '../bookings/booking.helpers';
 import { getCourtTrainingRanges, trainingOverlapsHour } from '../bookings/court-training-schedule';
 
+const courtBranchSelect = { id: true, name: true, address: true, lat: true, lng: true, mapUrl: true } as const;
+
 @Injectable()
 export class CourtsService {
   bookingsService: any;
@@ -45,6 +47,7 @@ export class CourtsService {
       branch_id:      c.branchId,
       branch_name:    c.branch?.name || '',
       branch_address: c.branch?.address || '',
+      branch_map_url: c.branch?.mapUrl ?? null,
       branch_lat:     c.branch?.lat ? parseFloat(String(c.branch.lat)) : 0,
       branch_lng:     c.branch?.lng ? parseFloat(String(c.branch.lng)) : 0,
       type:           c.type,
@@ -68,6 +71,7 @@ export class CourtsService {
     const courts = await this.prisma.court.findMany({
       where: {
         branch: { isActive: true },
+        archivedAt: null,
         ...(filters.includeUnavailable ? {} : { available: true }),
         ...(filters.branchId && { branchId: filters.branchId }),
         ...(filters.type && { type: filters.type as any }),
@@ -75,7 +79,7 @@ export class CourtsService {
       },
       include: {
         branch: {
-          select: { id: true, name: true, address: true, lat: true, lng: true },
+          select: courtBranchSelect,
         },
         amenities: true,
         _count: { select: { reviews: true } },
@@ -90,9 +94,9 @@ export class CourtsService {
   // ─────────────────────────────────────────────
   async findOne(id: number) {
     const court = await this.prisma.court.findUnique({
-      where: { id },
+      where: { id, archivedAt: null },
       include: {
-        branch: { select: { id: true, name: true, address: true, lat: true, lng: true } },
+        branch: { select: courtBranchSelect },
         amenities: true,
         reviews: {
           include: {
@@ -119,7 +123,7 @@ export class CourtsService {
     await expireStaleBookingHolds(this.prisma);
 
     const court = await this.prisma.court.findUnique({
-      where: { id: courtId },
+      where: { id: courtId, archivedAt: null },
       select: { price: true, hours: true, available: true },
     });
     if (!court) throw new NotFoundException(`Sân #${courtId} không tồn tại`);
@@ -162,7 +166,7 @@ export class CourtsService {
           : undefined,
       },
       include: {
-        branch: { select: { id: true, name: true, address: true, lat: true, lng: true } },
+        branch: { select: courtBranchSelect },
         amenities: true,
         _count: { select: { reviews: true } },
       },
@@ -189,7 +193,7 @@ export class CourtsService {
         }),
       },
       include: {
-        branch: { select: { id: true, name: true, address: true, lat: true, lng: true } },
+        branch: { select: courtBranchSelect },
         amenities: true,
         _count: { select: { reviews: true } },
       },
@@ -206,7 +210,7 @@ export class CourtsService {
       where: { id },
       data: { available: !court.available },
       include: {
-        branch: { select: { id: true, name: true, address: true, lat: true, lng: true } },
+        branch: { select: courtBranchSelect },
         amenities: true,
         _count: { select: { reviews: true } },
       },

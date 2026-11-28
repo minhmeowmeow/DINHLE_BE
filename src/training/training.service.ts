@@ -363,7 +363,7 @@ export class TrainingService {
 
   private async requireClassCourt(db: Prisma.TransactionClient, branchId: number, courtId?: number | null) {
     await this.requireTrainingBranch(branchId, db)
-    const court = courtId && await db.court.findUnique({ where: { id: courtId } })
+    const court = courtId && await db.court.findUnique({ where: { id: courtId, archivedAt: null } })
     if (!court || court.branchId !== branchId) {
       throw new BadRequestException('Vui lòng chọn sân tập thuộc cơ sở đã chọn')
     }

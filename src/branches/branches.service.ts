@@ -12,10 +12,10 @@ export class BranchesService {
       where: { isActive: true },
       include: {
         _count: {
-          select: { courts: true }, // Đếm số sân mỗi chi nhánh
+          select: { courts: { where: { archivedAt: null } } },
         },
       },
-      orderBy: { id: 'asc' },
+      orderBy: [{ displayOrder: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
     });
   }
 
@@ -32,6 +32,7 @@ export class BranchesService {
       where: { id },
       include: {
         courts: {
+          where: { archivedAt: null },
           include: { amenities: true },
           orderBy: { id: 'asc' },
         },
@@ -39,7 +40,7 @@ export class BranchesService {
           select: { id: true, name: true, isHub: true },
         },
         _count: {
-          select: { courts: true },
+          select: { courts: { where: { archivedAt: null } } },
         },
       },
     });

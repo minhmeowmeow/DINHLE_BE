@@ -1,5 +1,5 @@
 import { PartialType } from '@nestjs/mapped-types';
-import { IsString, IsNumber, IsBoolean, IsOptional, IsEmail, Matches } from 'class-validator';
+import { IsString, IsNumber, IsBoolean, IsOptional, IsEmail, IsUrl, Matches, MaxLength } from 'class-validator';
 
 export class CreateBranchDto {
   @IsOptional()
@@ -11,6 +11,11 @@ export class CreateBranchDto {
 
   @IsString()
   address: string;     // Địa chỉ đầy đủ
+
+  @IsOptional()
+  @IsUrl({ protocols: ['https'], require_protocol: true })
+  @MaxLength(500)
+  mapUrl?: string | null;
 
   @IsNumber()          // ← Bắt buộc phải là số
   lat: number;         // Vĩ độ: 21.0285
