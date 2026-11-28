@@ -27,14 +27,29 @@ type ChatSocket = Socket & {
 @WebSocketGateway({
   namespace: '/community-chat',
   cors: {
-    origin: [
-      'http://localhost:3000',
-      'http://localhost:3001',
-      'http://localhost:3002',
-      'https://badmintonhub-fe.vercel.app',
-      'https://www.badmintonhub.tech',
-      'https://badmintonhub.tech',
-    ],
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      const staticAllowed = new Set(
+        [
+          'http://localhost:3000',
+          'http://localhost:3001',
+          'http://localhost:3002',
+          'https://dinhle-fe.vercel.app',
+          'https://badmintonhub-fe.vercel.app',
+          'https://www.badmintonhub.tech',
+          'https://badmintonhub.tech',
+          process.env.FRONTEND_URL?.replace(/\/$/, ''),
+        ].filter(Boolean),
+      );
+      if (
+        !origin ||
+        staticAllowed.has(origin.replace(/\/$/, '')) ||
+        /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.vercel\.app$/i.test(origin)
+      ) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
     credentials: true,
   },
 })
