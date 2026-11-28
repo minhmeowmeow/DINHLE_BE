@@ -1,6 +1,8 @@
 // src/stats/stats.service.ts
 import { Injectable, BadRequestException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { BUSINESS_DAY_MS, businessDayStart, getBusinessNowParts } from '../common/business-time'
+import { COURT_CLOSE_HOUR, COURT_OPEN_HOUR } from '../bookings/booking.helpers'
 
 export const VALID_RANGES = ['7d', '30d', 'month', 'today'] as const
 export type StatsRange = typeof VALID_RANGES[number]
@@ -15,6 +17,43 @@ const PAID_SALES_ORDER_STATUSES = ['approved', 'exported'] as const
 export class StatsService {
   constructor(private prisma: PrismaService) {}
 
+  async getCourtOccupancy(branchId?: string) {
+    const branch = await this.resolveReportBranch({ role: 'admin' }, branchId)
+    const month = this.formatDateKey(new Date()).slice(0, 7)
+    const [year, monthNumber] = month.split('-').map(Number)
+    const start = new Date(Date.UTC(year, monthNumber - 1, 1))
+    const end = new Date(Date.UTC(year, monthNumber, 1))
+    const court = { available: true, branch: { isActive: true }, ...(branch.id && { branchId: branch.id }) }
+    const [courtCount, days] = await Promise.all([
+      this.prisma.court.count({ where: court }),
+      this.prisma.courtSlot.groupBy({
+        by: ['slotDate'],
+        where: {
+          court,
+          status: 'booked',
+          slotDate: { gte: start, lt: end },
+          time: {
+            gte: `${String(COURT_OPEN_HOUR).padStart(2, '0')}:00`,
+            lt: `${COURT_CLOSE_HOUR}:00`,
+          },
+        },
+        _count: { _all: true },
+      }),
+    ])
+    const bookedByDate = new Map(days.map((day) => [day.slotDate.toISOString().slice(0, 10), day._count._all]))
+    const totalSlotsPerDay = courtCount * (COURT_CLOSE_HOUR - COURT_OPEN_HOUR)
+    return Array.from({ length: new Date(end.getTime() - BUSINESS_DAY_MS).getUTCDate() }, (_, index) => {
+      const date = `${month}-${String(index + 1).padStart(2, '0')}`
+      const bookedSlots = bookedByDate.get(date) ?? 0
+      return {
+        date,
+        bookedSlots,
+        totalSlots: totalSlotsPerDay,
+        occupancy: totalSlotsPerDay ? Math.round(bookedSlots * 1000 / totalSlotsPerDay) / 10 : 0,
+      }
+    })
+  }
+
   async getDashboard(range: string = '30d') {
     if (!VALID_RANGES.includes(range as StatsRange)) {
       throw new BadRequestException(
@@ -24,7 +63,9 @@ export class StatsService {
 
     const now = new Date()
     const from = this.getFromDate(range, now)
-    const prevFrom = this.getFromDate(range, from) // kỳ trước để tính % tăng trưởng
+    const prevFrom = range === 'today' || range === 'month'
+      ? this.getFromDate(range, new Date(from.getTime() - 1))
+      : this.getFromDate(range, from)
 
     const [
       // Kỳ hiện tại
@@ -78,7 +119,7 @@ export class StatsService {
       }),
 
       // Doanh thu 7 ngày gần nhất (từng ngày)
-      this.getWeeklyRevenue(),
+      this.getWeeklyRevenue(now),
 
       // Top 5 sân theo doanh thu
       this.getTopCourts(from),
@@ -266,15 +307,14 @@ export class StatsService {
   }
 
   // ─── Doanh thu 7 ngày ─────────────────────────
-  private async getWeeklyRevenue() {
+  private async getWeeklyRevenue(now: Date) {
     const days = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
     const result: { day: string; booking: number; shop: number }[] = []
 
+    const today = this.startOfDay(now)
     for (let i = 6; i >= 0; i--) {
-      const date = new Date()
-      date.setDate(date.getDate() - i)
-      const start = new Date(date.setHours(0, 0, 0, 0))
-      const end = new Date(date.setHours(23, 59, 59, 999))
+      const start = new Date(today.getTime() - i * BUSINESS_DAY_MS)
+      const end = this.endOfDay(start)
 
       const [bookingRev, shopRev] = await Promise.all([
         this.prisma.booking.aggregate({
@@ -288,7 +328,7 @@ export class StatsService {
       ])
 
       result.push({
-        day: days[start.getDay()],
+        day: days[new Date(this.formatDateKey(start)).getUTCDay()],
         booking: parseFloat(String(bookingRev._sum.amount || 0)),
         shop: parseFloat(String(shopRev._sum.total || 0)),
       })
@@ -394,18 +434,16 @@ export class StatsService {
 
   // ─── Helper ───────────────────────────────────
   private getFromDate(range: string, base: Date): Date {
-    const d = new Date(base)
-    if (range === '7d')  d.setDate(d.getDate() - 7)
-    else if (range === '30d') d.setDate(d.getDate() - 30)
-    else if (range === 'month') { d.setDate(1); d.setHours(0, 0, 0, 0) }
-    else d.setHours(0, 0, 0, 0) // today
-    return d
+    if (range === '7d') return new Date(base.getTime() - 7 * BUSINESS_DAY_MS)
+    if (range === '30d') return new Date(base.getTime() - 30 * BUSINESS_DAY_MS)
+    if (range === 'month') return businessDayStart(`${this.formatDateKey(base).slice(0, 7)}-01`)
+    return this.startOfDay(base)
   }
 
   private async resolveReportBranch(user: any, branchId?: string) {
     if (user?.role === 'admin' && branchId) {
       const parsed = Number(branchId)
-      if (!Number.isFinite(parsed) || parsed <= 0) {
+      if (!Number.isInteger(parsed) || parsed <= 0) {
         throw new BadRequestException('branchId không hợp lệ')
       }
       const branch = await this.prisma.branch.findUnique({
@@ -420,6 +458,7 @@ export class StatsService {
       const employee = await this.prisma.user.findUnique({
         where: { id: user.id },
         select: {
+          branch: { select: { id: true, name: true } },
           warehouse: {
             select: {
               branch: { select: { id: true, name: true } },
@@ -427,7 +466,7 @@ export class StatsService {
           },
         },
       })
-      const branch = employee?.warehouse?.branch
+      const branch = employee?.branch ?? employee?.warehouse?.branch
       if (!branch) {
         throw new BadRequestException('Tài khoản nhân viên chưa gắn kho/chi nhánh')
       }
@@ -465,14 +504,11 @@ export class StatsService {
       to = this.endOfDay(now)
       label = 'Tuần này'
     } else if (range === 'month') {
-      from = new Date(now)
-      from.setDate(1)
-      from = this.startOfDay(from)
+      from = this.getFromDate('month', now)
       to = this.endOfDay(now)
       label = 'Tháng này'
     } else {
-      from = this.startOfDay(now)
-      from.setDate(from.getDate() - 29)
+      from = new Date(this.startOfDay(now).getTime() - 29 * BUSINESS_DAY_MS)
       to = this.endOfDay(now)
       label = '30 ngày'
     }
@@ -488,36 +524,29 @@ export class StatsService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
       throw new BadRequestException(`${fieldName} phải có định dạng YYYY-MM-DD`)
     }
-    const [year, month, day] = value.split('-').map(Number)
-    const date = new Date(year, month - 1, day)
-    if (Number.isNaN(date.getTime())) throw new BadRequestException(`${fieldName} không hợp lệ`)
+    const date = businessDayStart(value)
+    if (Number.isNaN(date.getTime()) || this.formatDateKey(date) !== value) {
+      throw new BadRequestException(`${fieldName} không hợp lệ`)
+    }
     return date
   }
 
   private startOfDay(date: Date) {
-    const result = new Date(date)
-    result.setHours(0, 0, 0, 0)
-    return result
+    return businessDayStart(this.formatDateKey(date))
   }
 
   private endOfDay(date: Date) {
-    const result = new Date(date)
-    result.setHours(23, 59, 59, 999)
-    return result
+    return new Date(this.startOfDay(date).getTime() + BUSINESS_DAY_MS - 1)
   }
 
   private startOfWeek(date: Date) {
     const result = this.startOfDay(date)
-    const day = result.getDay() || 7
-    result.setDate(result.getDate() - day + 1)
-    return result
+    const day = new Date(this.formatDateKey(result)).getUTCDay() || 7
+    return new Date(result.getTime() - (day - 1) * BUSINESS_DAY_MS)
   }
 
   private formatDateKey(date: Date) {
-    const year = date.getFullYear()
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    const day = String(date.getDate()).padStart(2, '0')
-    return `${year}-${month}-${day}`
+    return getBusinessNowParts(date).dateToken
   }
 
   private toNumber(value: any) {
@@ -536,11 +565,11 @@ export class StatsService {
 
   private eachDay(from: Date, to: Date) {
     const days: Date[] = []
-    const cursor = this.startOfDay(from)
+    let cursor = this.startOfDay(from)
     const end = this.startOfDay(to)
     while (cursor <= end) {
-      days.push(new Date(cursor))
-      cursor.setDate(cursor.getDate() + 1)
+      days.push(cursor)
+      cursor = new Date(cursor.getTime() + BUSINESS_DAY_MS)
     }
     return days
   }

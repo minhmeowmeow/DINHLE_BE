@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -45,7 +46,7 @@ export class AuthService {
         : null,
       role: user.role,
       warehouse_id: user.warehouseId ?? null,
-      branch_id: user.warehouse?.branchId ?? null,
+      branch_id: user.branchId ?? user.warehouse?.branchId ?? null,
       created_at: user.createdAt,
       updated_at: user.updatedAt ?? user.createdAt,
     };
@@ -130,12 +131,11 @@ export class AuthService {
   // ĐĂNG NHẬP (username hoặc email)
   // ──────────────────────────────────────────────────────────────
   async login(dto: LoginDto) {
+    if (dto.portal !== 'sales' && dto.portal !== 'training') {
+      throw new BadRequestException('Vui lòng chọn khu vực đăng nhập Bán hàng hoặc Đào tạo');
+    }
     // FE gửi `username` — cho phép đăng nhập bằng username hoặc email
-    const user = await this.prisma.user.findFirst({
-      where: {
-        OR: [{ username: dto.username }, { email: dto.username }],
-      },
-      select: {
+    const select = {
         id: true,
         username: true,
         passwordHash: true,
@@ -147,11 +147,20 @@ export class AuthService {
         dateOfBirth: true,
         role: true,
         warehouseId: true,
+        branchId: true,
         warehouse: { select: { branchId: true } },
         createdAt: true,
         updatedAt: true,
-      },
-    });
+    } as const;
+    const user = await this.prisma.user.findFirst({
+      where: { OR: [{ username: dto.username }, { email: dto.username }] },
+      select,
+    }) ?? (dto.portal === 'training'
+      ? await this.prisma.user.findFirst({
+        where: { role: 'student', studentProfile: { studentCode: dto.username.toUpperCase() } },
+        select,
+      })
+      : null);
 
     if (!user) {
       throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không đúng');
@@ -160,6 +169,17 @@ export class AuthService {
     const isPasswordValid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!isPasswordValid) {
       throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không đúng');
+    }
+
+    const allowedRoles = dto.portal === 'training'
+      ? ['student', 'coach', 'admin']
+      : ['user', 'employee', 'admin'];
+    if (!allowedRoles.includes(user.role)) {
+      throw new ForbiddenException(
+        dto.portal === 'training'
+          ? 'Khu vực Đào tạo chỉ dành cho học viên, huấn luyện viên và admin. Vui lòng chuyển sang Bán hàng.'
+          : 'Khu vực Bán hàng chỉ dành cho khách hàng, nhân viên và admin. Vui lòng chuyển sang Đào tạo.',
+      );
     }
 
     const token = this.generateToken(user.id, user.username, user.role, user.warehouseId ?? null);
@@ -188,6 +208,7 @@ export class AuthService {
         dateOfBirth: true,
         role: true,
         warehouseId: true,
+        branchId: true,
         warehouse: { select: { branchId: true } },
         createdAt: true,
         updatedAt: true,
@@ -226,6 +247,7 @@ export class AuthService {
         dateOfBirth: true,
         role: true,
         warehouseId: true,
+        branchId: true,
         warehouse: { select: { branchId: true } },
         createdAt: true,
         updatedAt: true,

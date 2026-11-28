@@ -1,6 +1,6 @@
 import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ROLES_KEY } from '../decorators/index';
+import { BRANCH_EMPLOYEE_KEY, ROLES_KEY } from '../decorators/index';
 
 
 @Injectable()
@@ -23,6 +23,12 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenException(
         `Bạn không có quyền thực hiện thao tác này. Yêu cầu: ${requiredRoles.join(' hoặc ')}`,
       );
+    }
+    if (user.role === 'employee' && user.branchId && !user.warehouseId &&
+        !this.reflector.getAllAndOverride<boolean>(BRANCH_EMPLOYEE_KEY, [
+          context.getHandler(), context.getClass(),
+        ])) {
+      throw new ForbiddenException('Tài khoản nhân viên cơ sở chưa được cấp quyền cho chức năng này');
     }
 
     return true;

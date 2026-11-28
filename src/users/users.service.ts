@@ -6,7 +6,7 @@ import * as bcrypt from 'bcrypt'
 const USER_SELECT = {
   id: true, username: true, fullName: true, email: true, phone: true,
   address: true, gender: true, dateOfBirth: true, role: true,
-  warehouseId: true, createdAt: true, updatedAt: true,
+  warehouseId: true, branchId: true, createdAt: true, updatedAt: true,
 } as const
 
 @Injectable()
@@ -27,6 +27,7 @@ export class UsersService {
       date_of_birth: u.dateOfBirth ? new Date(u.dateOfBirth).toISOString().split('T')[0] : null,
       role:          u.role,
       warehouse_id:  u.warehouseId ?? null,
+      branch_id:     u.branchId ?? null,
       created_at:    u.createdAt,
       updated_at:    u.updatedAt ?? u.createdAt,
     }
@@ -73,6 +74,10 @@ export class UsersService {
 
   // ── POST /users ─────────────────────────────────────────────
   async create(dto: CreateUserDto) {
+    if (dto.role === 'student') {
+      throw new BadRequestException('Tạo tài khoản học viên tại mục Đào tạo → Học viên')
+    }
+    await this.validateAssignment(dto.role, dto.branch_id, dto.warehouse_id)
     const existing = await this.prisma.user.findFirst({
       where: { OR: [{ username: dto.username }, { email: dto.email }, { phone: dto.phone }] },
     })
@@ -95,6 +100,7 @@ export class UsersService {
         dateOfBirth: dto.date_of_birth ? new Date(dto.date_of_birth) : undefined,
         role:        dto.role as any ?? 'user',
         warehouseId: dto.warehouse_id ?? null,
+        branchId: dto.branch_id ?? null,
       },
       select: USER_SELECT,
     })
@@ -104,7 +110,17 @@ export class UsersService {
 
   // ── PUT /users/:id ──────────────────────────────────────────
   async update(id: string, dto: UpdateUserDto) {
-    await this.findOne(id)
+    const current = await this.findOne(id)
+    const role = dto.role ?? current.role
+    if (role === 'student' && current.role !== 'student') {
+      throw new BadRequestException('Tạo tài khoản học viên tại mục Đào tạo → Học viên')
+    }
+    const branchId = role === 'employee'
+      ? (dto.branch_id === undefined ? current.branch_id : dto.branch_id)
+      : null
+    if (dto.role !== undefined || dto.branch_id !== undefined || dto.warehouse_id !== undefined) {
+      await this.validateAssignment(role, branchId, dto.warehouse_id === undefined ? current.warehouse_id : dto.warehouse_id)
+    }
     const user = await this.prisma.user.update({
       where: { id },
       data: {
@@ -118,10 +134,31 @@ export class UsersService {
           dateOfBirth: dto.date_of_birth ? new Date(dto.date_of_birth) : null,
         }),
         ...(dto.warehouse_id !== undefined && { warehouseId: dto.warehouse_id ?? null }),
+        branchId,
       },
       select: USER_SELECT,
     })
     return this.mapUser(user)
+  }
+
+  private async validateAssignment(role?: string, branchId?: number | null, warehouseId?: number | null) {
+    if (role !== 'employee') {
+      if (branchId) throw new BadRequestException('Chỉ tài khoản nhân viên được gán cơ sở')
+      return
+    }
+
+    const [branch, warehouse] = await Promise.all([
+      branchId ? this.prisma.branch.findFirst({ where: { id: branchId, isActive: true } }) : null,
+      warehouseId ? this.prisma.warehouse.findUnique({ where: { id: warehouseId } }) : null,
+    ])
+    if (branchId && !branch) throw new BadRequestException('Cơ sở không tồn tại hoặc đã ngừng hoạt động')
+    if (warehouseId && !warehouse) throw new BadRequestException('Không tìm thấy kho hàng')
+    if (!branch && !warehouse?.isHub && !warehouse?.branchId) {
+      throw new BadRequestException('Vui lòng chọn cơ sở làm việc hoặc kho Hub')
+    }
+    if (branch && warehouse && warehouse.branchId !== branch.id) {
+      throw new BadRequestException('Kho hàng phải thuộc cơ sở đã chọn')
+    }
   }
 
   // ── PUT /users/:id/password ─────────────────────────────────

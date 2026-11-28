@@ -32,8 +32,13 @@ import {
   checkSlotConflict,
   assertSlotNotPast,
   getBusinessNowParts,
+  getTodayVN,
+  isSlotStartInPast,
   HOLD_EXPIRES_MINUTES,
+  COURT_OPEN_HOUR,
+  COURT_CLOSE_HOUR,
 } from './booking.helpers';
+import { getCourtTrainingRanges, lockCourts, trainingOverlapsHour } from './court-training-schedule';
 import { normalizePaymentMethod } from '../common/payment-methods';
 
 /** Thời gian giữ chỗ dùng chung cho thanh toán online. */
@@ -44,6 +49,8 @@ const CUSTOMER_ADJUST_REQUEST_APPROVED = '[CUSTOMER_ADJUST_REQUEST_APPROVED]';
 const CUSTOMER_ADJUST_REQUEST_REJECTED = '[CUSTOMER_ADJUST_REQUEST_REJECTED]';
 const FIXED_ADJUST_MIN_NOTICE_HOURS = 72;
 const FIXED_OCCURRENCE_QR_PREFIX = 'FIXED_OCCURRENCE:';
+
+type BookingActor = { role?: string | null; branchId?: number | null };
 
 type CancelBookingOptions = {
   reason?: string | null;
@@ -267,6 +274,34 @@ export class BookingsService implements OnModuleInit {
     return user?.role === 'admin' || user?.role === 'employee'
   }
 
+  private assertEmployeeBranch(user: BookingActor | undefined, branchId?: number | null) {
+    if (user?.role === 'employee' && user.branchId && user.branchId !== branchId) {
+      throw new ForbiddenException('Nhân viên chỉ được thao tác tại cơ sở được phân công');
+    }
+  }
+
+  async assertEmployeeBooking(user: BookingActor | undefined, id: string) {
+    if (user?.role !== 'employee' || !user.branchId) return;
+    const booking = await this.prisma.booking.findUnique({
+      where: { id }, select: { branchId: true },
+    });
+    this.assertEmployeeBranch(user, booking?.branchId);
+  }
+
+  async assertEmployeeSchedule(user: BookingActor | undefined, id: string) {
+    if (user?.role !== 'employee' || !user.branchId) return;
+    const schedule = await this.prisma.fixedSchedule.findUnique({
+      where: { id }, select: { court: { select: { branchId: true } } },
+    });
+    this.assertEmployeeBranch(user, schedule?.court.branchId);
+  }
+
+  async assertEmployeeCourt(user: BookingActor | undefined, id: number) {
+    if (user?.role !== 'employee' || !user.branchId) return;
+    const court = await this.prisma.court.findUnique({ where: { id }, select: { branchId: true } });
+    this.assertEmployeeBranch(user, court?.branchId);
+  }
+
   private getCancellerRoleLabel(role?: string | null) {
     switch (role) {
       case 'admin':
@@ -397,7 +432,7 @@ export class BookingsService implements OnModuleInit {
   // BOOKING THƯỜNG: CREATE
   // ═══════════════════════════════════════════════════════════════
 
-  async create(dto: CreateBookingDto, user?: { role?: string | null }) {
+  async create(dto: CreateBookingDto, user?: BookingActor) {
     // FE gửi snake_case — đọc trực tiếp từ DTO
     const hours = buildHourSlots(dto.time_start, dto.time_end);
     const dateObj = normalizeDate(dto.booking_date);
@@ -412,12 +447,14 @@ export class BookingsService implements OnModuleInit {
     await this.releaseAllExpiredBookings().catch(() => {})
 
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockCourts(tx, [dto.court_id]);
       const court = await tx.court.findUnique({
         where: { id: dto.court_id },
-        include: { branch: { select: { name: true } } },
+        include: { branch: { select: { name: true, isActive: true } } },
       });
       if (!court) throw new NotFoundException('Sân không tồn tại');
-      if (!court.available) {
+      this.assertEmployeeBranch(user, court.branchId);
+      if (!court.available || court.branch?.isActive === false) {
         throw new BadRequestException('Sân hiện đang đóng cửa');
       }
 
@@ -426,7 +463,11 @@ export class BookingsService implements OnModuleInit {
         dto.court_id,
         dateObj,
         hours,
+        { timeStart: dto.time_start, timeEnd: dto.time_end },
       );
+      if (conflictSlots.some((slot) => slot.status === 'training')) {
+        throw new ConflictException('Khung giờ này trùng lịch học trên sân');
+      }
       if (conflictSlots.length > 0) {
         throw new ConflictException(
           `Sân đã được đặt vào lúc: ${conflictSlots.map((s) => s.time).join(', ')}`,
@@ -544,6 +585,28 @@ export class BookingsService implements OnModuleInit {
     return this.fixedScheduleService.confirm(dto, userId);
   }
 
+  async getTrainingSlots(branchId: number, date: string) {
+    const day = normalizeDate(date);
+    if (!Number.isInteger(branchId) || branchId < 1 || !date ||
+        !Number.isFinite(day.getTime()) || formatDate(day) !== date) {
+      throw new BadRequestException('Vui lòng chọn cơ sở và ngày hợp lệ');
+    }
+    const training = await getCourtTrainingRanges(this.prisma, day, { branchId });
+    const hours = buildHourSlots(`${COURT_OPEN_HOUR}:00`, `${COURT_CLOSE_HOUR}:00`);
+    const byCourt = new Map<number, Record<string, string[]>>();
+    for (const range of training) {
+      const slots = byCourt.get(range.courtId) ?? {};
+      const label = `${range.className} · ${range.timeStart}–${range.timeEnd}`;
+      for (const hour of hours) {
+        if (!trainingOverlapsHour(range, hour)) continue;
+        const lessons = slots[hour] ??= [];
+        if (!lessons.includes(label)) lessons.push(label);
+      }
+      byCourt.set(range.courtId, slots);
+    }
+    return Object.fromEntries(byCourt);
+  }
+
   /**
    * POST /bookings/fixed/check-slot
    * Kiểm tra 1 slot có available không - dùng trong modal "Đổi giờ" ở FE.
@@ -564,11 +627,6 @@ export class BookingsService implements OnModuleInit {
     });
     if (!court) throw new NotFoundException('Sân không tồn tại');
 
-    // Check conflict cho sân được chọn
-    const conflicts = await checkSlotConflict(
-      this.prisma, courtId, dateObj, hours,
-    );
-
     // Lấy danh sách tất cả sân cùng type trong branch + check từng sân
     const sameCourts = await this.prisma.court.findMany({
       where: {
@@ -584,7 +642,7 @@ export class BookingsService implements OnModuleInit {
     const courtsWithAvailability = await Promise.all(
       sameCourts.map(async (c) => {
         const slotConflicts = await checkSlotConflict(
-          this.prisma, c.id, dateObj, hours,
+          this.prisma, c.id, dateObj, hours, { timeStart, timeEnd },
         );
         return {
           id:         c.id,
@@ -792,8 +850,9 @@ export class BookingsService implements OnModuleInit {
     return { success: true, booking: updated };
   }
 
-  async updateStatus(id: string, dto: UpdateBookingStatusDto, user?: { role?: string | null }) {
+  async updateStatus(id: string, dto: UpdateBookingStatusDto, user?: BookingActor) {
     const booking = await this.findOne(id);
+    this.assertEmployeeBranch(user, booking.branchId);
     const validTransitions: Record<string, string[]> = {
       pending: ['deposited', 'confirmed', 'cancelled'],
       deposited: ['confirmed', 'cancelled'],
@@ -896,6 +955,7 @@ export class BookingsService implements OnModuleInit {
   }
 
   async findOneForUser(id: string, user: any) {
+    await this.assertEmployeeBooking(user, id);
     await this.autoCompleteElapsedPlayingBookings({ bookingIds: [id] }).catch(() => {})
     const booking = await this.findOne(id);
     if (user.role === 'admin' || user.role === 'employee') return booking;
@@ -905,6 +965,7 @@ export class BookingsService implements OnModuleInit {
 
   async cancelForUser(id: string, user: any, dto?: CancelBookingDto) {
     const booking = await this.findOne(id);
+    this.assertEmployeeBranch(user, booking.branchId);
     if (
       !(
         user.role === 'admin' ||
@@ -931,7 +992,7 @@ export class BookingsService implements OnModuleInit {
   // ═══════════════════════════════════════════════════════════════
   // RECURRING BOOKING: tạo nhiều booking theo số tuần
   // ═══════════════════════════════════════════════════════════════
-  async createRecurring(dto: CreateRecurringDto, user?: { role?: string | null }) {
+  async createRecurring(dto: CreateRecurringDto, user?: BookingActor) {
     const results: any[] = [];
     const errors: any[] = [];
     const startDate = new Date(dto.start_date);
@@ -1131,7 +1192,7 @@ export class BookingsService implements OnModuleInit {
   }
 
   async getTodayBookings(branchId?: number) {
-    const today = normalizeDate(new Date());
+    const today = getTodayVN();
     return this.prisma.booking.findMany({
       where: {
         bookingDate: today,
@@ -1146,7 +1207,7 @@ export class BookingsService implements OnModuleInit {
     });
   }
 
-  async checkin(bookingId: string, user?: { role?: string | null }) {
+  async checkin(bookingId: string, user?: BookingActor) {
     const allowElapsedCheckin = this.isStaffUser(user)
     let realBookingId = bookingId;
     const fixedOccurrenceQrId = this.parseFixedOccurrenceQrValue(bookingId);
@@ -1217,6 +1278,7 @@ export class BookingsService implements OnModuleInit {
       include: { court: { include: { branch: true } }, user: true },
     });
     if (!booking) throw new NotFoundException('Không tìm thấy booking');
+    this.assertEmployeeBranch(user, booking.branchId);
     if (booking.status === 'playing') {
       throw new BadRequestException('Khách đã check-in rồi');
     }
@@ -1277,6 +1339,7 @@ export class BookingsService implements OnModuleInit {
    * Danh sách gói đặt cố định của user đang login.
    */
   async findMyFixedSchedules(userId: string) {
+    const now = new Date();
     const schedules = await this.prisma.fixedSchedule.findMany({
       where: { userId },
       select: {
@@ -1367,7 +1430,7 @@ export class BookingsService implements OnModuleInit {
         skipped: s.occurrences.filter((o) => o.status === 'skipped').length,
         cancelled: s.occurrences.filter((o) => o.status === 'cancelled').length,
         upcoming: s.occurrences
-          .filter((o) => o.status === 'scheduled' && o.occurrenceDate >= new Date())
+          .filter((o) => o.status === 'scheduled' && !isSlotStartInPast(o.occurrenceDate, o.timeStart, now))
           .slice(0, 3)
           .map((o) => ({
             id: o.id,
@@ -1517,6 +1580,7 @@ export class BookingsService implements OnModuleInit {
    * Chi tiết 1 gói đặt cố định (bao gồm toàn bộ occurrences).
    */
   async findFixedScheduleDetail(scheduleId: string, user: any) {
+    await this.assertEmployeeSchedule(user, scheduleId);
     const schedule = await this.prisma.fixedSchedule.findUnique({
       where: { id: scheduleId },
       select: {
@@ -1762,6 +1826,7 @@ export class BookingsService implements OnModuleInit {
     if (!request || !request.note?.startsWith(CUSTOMER_ADJUST_REQUEST_PENDING)) {
       throw new NotFoundException('Không tìm thấy yêu cầu đang chờ duyệt');
     }
+    await this.assertEmployeeSchedule(user, request.fixedScheduleId);
 
     if (!body.approve) {
       const rejectReason = body.reason?.trim();
@@ -1810,6 +1875,7 @@ export class BookingsService implements OnModuleInit {
     dto: UpdateFixedScheduleAdjustmentLimitDto,
     user: any,
   ) {
+    await this.assertEmployeeSchedule(user, scheduleId);
     if (!(user.role === 'admin' || user.role === 'employee')) {
       throw new ForbiddenException('Chỉ nhân viên mới được cập nhật số lượt đổi lịch');
     }
@@ -1904,6 +1970,7 @@ export class BookingsService implements OnModuleInit {
     dto: FixedScheduleAdjustDto,
     user: any,
   ) {
+    await this.assertEmployeeSchedule(user, scheduleId);
     return this.prisma.$transaction(async (tx) => {
       const schedule = await tx.fixedSchedule.findUnique({
         where: { id: scheduleId },
@@ -1956,6 +2023,7 @@ export class BookingsService implements OnModuleInit {
         const newTimeStart = dto.newTimeStart || occurrence.timeStart;
         const newTimeEnd = dto.newTimeEnd || occurrence.timeEnd;
         const hours = buildHourSlots(newTimeStart, newTimeEnd);
+        await lockCourts(tx, [occurrence.courtId, newCourtId]);
         const newCourt = await tx.court.findUnique({
           where: { id: newCourtId },
           select: {
@@ -1969,8 +2037,14 @@ export class BookingsService implements OnModuleInit {
         if (!newCourt || !newCourt.available) {
           throw new BadRequestException('Sân mới không khả dụng');
         }
+        this.assertEmployeeBranch(user, newCourt.branchId);
 
-        const conflicts = await checkSlotConflict(tx, newCourtId, newDate, hours);
+        const conflicts = await checkSlotConflict(tx, newCourtId, newDate, hours, {
+          timeStart: newTimeStart, timeEnd: newTimeEnd,
+        });
+        if (conflicts.some((slot) => slot.status === 'training')) {
+          throw new ConflictException('Khung giờ mới trùng lịch học trên sân');
+        }
         const conflictsExcludingCurrent = conflicts.filter(
           (slot) =>
             !booking.slots.some(

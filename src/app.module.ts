@@ -31,6 +31,7 @@ import { UsersModule } from './users/users.module';
 import { SalesOrdersModule } from './sales-orders/sales-orders.module';
 import { CommunityModule } from './community/community.module';
 import { AiModule } from './ai/ai.module';
+import { TrainingModule } from './training/training.module';
 
 
 @Module({
@@ -46,6 +47,7 @@ import { AiModule } from './ai/ai.module';
             SalesOrdersModule,
             CommunityModule,
             AiModule,
+            TrainingModule,
             ],
    providers: [
     {

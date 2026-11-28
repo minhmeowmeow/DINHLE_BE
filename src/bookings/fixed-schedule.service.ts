@@ -30,6 +30,7 @@ import {
   checkSlotConflict,
   PreviewOccurrence,
 } from './booking.helpers';
+import { lockCourts } from './court-training-schedule';
 
 // ═══════════════════════════════════════════════════════════════
 // SERVICE
@@ -308,6 +309,10 @@ export class FixedScheduleService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCourts(tx, [
+        dto.courtId,
+        ...billable.map((decision) => decision.replaceWithCourtId ?? dto.courtId),
+      ]);
       const originalCourt = await tx.court.findUnique({
         where: { id: dto.courtId },
         select: {
@@ -607,7 +612,11 @@ export class FixedScheduleService {
       targetCourtId,
       occDate,
       effectiveHours,
+      { timeStart: effectiveTimeStart, timeEnd: effectiveTimeEnd },
     );
+    if (conflicts.some((slot) => slot.status === 'training')) {
+      throw new ConflictException(`Buổi ${formatDate(occDate)} (${effectiveTimeStart}–${effectiveTimeEnd}) trùng lịch học trên sân`);
+    }
     if (conflicts.length > 0) {
       throw new ConflictException(
         `Buổi ${formatDate(occDate)} sân ID ${targetCourtId} (${effectiveTimeStart}-${effectiveTimeEnd}) đã có người đặt: ${conflicts.map((c) => c.time).join(', ')}`,

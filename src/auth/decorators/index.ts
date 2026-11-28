@@ -15,6 +15,8 @@ export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
 // ─────────────────────────────────────────────────────────────
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: string[]) => SetMetadata(ROLES_KEY, roles);
+export const BRANCH_EMPLOYEE_KEY = 'branchEmployee';
+export const AllowBranchEmployee = () => SetMetadata(BRANCH_EMPLOYEE_KEY, true);
 
 
 // ─────────────────────────────────────────────────────────────

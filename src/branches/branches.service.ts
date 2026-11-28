@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateBranchDto, UpdateBranchDto } from './dto/branch.dto';
 
@@ -19,15 +19,21 @@ export class BranchesService {
     });
   }
 
+  async findPickupBranches() {
+    return this.prisma.branch.findMany({
+      where: { warehouses: { some: { isActive: true, isHub: false } } },
+      orderBy: { id: 'asc' },
+    });
+  }
+
   // GET /branches/:id — Chi tiết 1 chi nhánh + danh sách sân
   async findOne(id: number) {
     const branch = await this.prisma.branch.findUnique({
       where: { id },
       include: {
         courts: {
-          where: { available: true },
           include: { amenities: true },
-          orderBy: { type: 'asc' },
+          orderBy: { id: 'asc' },
         },
         warehouses: {
           select: { id: true, name: true, isHub: true },
@@ -49,7 +55,10 @@ export class BranchesService {
 
   // PUT /branches/:id — Cập nhật chi nhánh (Admin)
   async update(id: number, dto: UpdateBranchDto) {
-    await this.findOne(id);
+    const branch = await this.findOne(id);
+    if (branch.code && dto.code !== undefined && dto.code !== branch.code) {
+      throw new BadRequestException('Mã cơ sở đã cấp được dùng để định danh học viên');
+    }
     return this.prisma.branch.update({ where: { id }, data: dto });
   }
 

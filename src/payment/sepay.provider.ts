@@ -29,6 +29,7 @@ export interface SepayQrPayment {
 
 @Injectable()
 export class SepayProvider {
+  private readonly env: string
   private readonly merchantId: string
   private readonly secretKey: string
   private readonly webhookSecret: string
@@ -41,10 +42,11 @@ export class SepayProvider {
   private readonly bankCode: string
   private readonly accountNumber: string
   private readonly qrTemplate: string
-  private readonly invoiceCodePattern = /\b(?:MB|BK|FS|OD|SO)-\d{8}-\d{4}\b/i
+  private readonly invoiceCodePattern = /\b(?:MB|BK|FS|OD|SO|HP)-\d{8}-\d{4}\b/i
 
   constructor(private config: ConfigService) {
     const env = String(config.get<string>('SEPAY_ENV', 'sandbox') || 'sandbox').toLowerCase()
+    this.env = env
     this.merchantId = config.get<string>('SEPAY_MERCHANT_ID', '')
     this.secretKey = config.get<string>('SEPAY_SECRET_KEY', '')
     this.webhookSecret = config.get<string>('SEPAY_WEBHOOK_SECRET', this.secretKey)
@@ -86,6 +88,14 @@ export class SepayProvider {
   /** Check if VietQR mode is configured (bank code + account number) */
   isQrConfigured(): boolean {
     return Boolean(this.bankCode && this.accountNumber)
+  }
+
+  getEnv(): string {
+    return this.env
+  }
+
+  getWebhookSecret(): string {
+    return this.webhookSecret
   }
 
   createCheckoutForm(params: {

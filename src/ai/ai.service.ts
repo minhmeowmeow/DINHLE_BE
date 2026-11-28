@@ -13,10 +13,10 @@ type OpenAiOutputContent = { type?: string; text?: string };
 type OpenAiOutputItem = { type?: string; content?: OpenAiOutputContent[] };
 
 const PROJECT_KNOWLEDGE = `
-Bạn là trợ lý AI của dự án BadmintonHub. Trả lời bằng tiếng Việt, ngắn gọn, thân thiện, chính xác theo hệ thống.
+Bạn là trợ lý AI của dự án ĐĨNH LÊ BADMINTON. Trả lời bằng tiếng Việt, ngắn gọn, thân thiện, chính xác theo hệ thống.
 
 Tổng quan dự án:
-- BadmintonHub là hệ thống đặt sân cầu lông online, quản lý lịch sân, lịch cố định, thanh toán, QR check-in, cửa hàng phụ kiện, đơn hàng, kho, chuyển kho, mua hàng, bán hàng và cộng đồng người chơi.
+- ĐĨNH LÊ BADMINTON là hệ thống đặt sân cầu lông online, quản lý lịch sân, lịch cố định, thanh toán, QR check-in, cửa hàng phụ kiện, đơn hàng, kho, chuyển kho, mua hàng, bán hàng và cộng đồng người chơi.
 - Frontend dùng Next.js/React, backend dùng NestJS, Prisma, PostgreSQL. API được bọc dạng { success, data }.
 - Người dùng chính: khách/user, nhân viên/employee, admin.
 
@@ -299,7 +299,7 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
       ])
     ) {
       return [
-        'Lịch cố định trong BadmintonHub dùng cho người chơi muốn giữ sân theo chu kỳ, ví dụ tuần nào cũng chơi cùng một khung giờ.',
+        'Lịch cố định trong ĐĨNH LÊ BADMINTON dùng cho người chơi muốn giữ sân theo chu kỳ, ví dụ tuần nào cũng chơi cùng một khung giờ.',
         '',
         'Cách đặt lịch cố định:',
         '1. Vào /booking/fixed-schedule.',
@@ -328,7 +328,7 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
       ])
     ) {
       return [
-        'Luồng đổi lịch của user trong BadmintonHub hoạt động như sau:',
+        'Luồng đổi lịch của user trong ĐĨNH LÊ BADMINTON hoạt động như sau:',
         '',
         '1. User vào /my-bookings, mở tab lịch cố định hoặc chi tiết gói lịch.',
         '2. User chọn một buổi occurrence còn đủ điều kiện. Nếu buổi chơi cách hiện tại dưới 3 ngày thì nút/form điều chỉnh bị lock.',
@@ -352,7 +352,7 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
       ])
     ) {
       return [
-        'Luồng đặt sân thường trong BadmintonHub:',
+        'Luồng đặt sân thường trong ĐĨNH LÊ BADMINTON:',
         '',
         '1. User vào /courts để xem sân hoặc vào /booking để đặt nhanh.',
         '2. Chọn chi nhánh, sân, ngày chơi và khung giờ còn trống.',
@@ -389,7 +389,7 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
 
     if (this.includesAny(lower, ['thanh toan', 'payment', 'vnpay', 'momo', 'sepay'])) {
       return [
-        'Thanh toán trong BadmintonHub được dùng cho booking sân và đơn hàng phụ kiện.',
+        'Thanh toán trong ĐĨNH LÊ BADMINTON được dùng cho booking sân và đơn hàng phụ kiện.',
         '',
         '- Booking có thể thanh toán online qua cổng được cấu hình như VNPay, MoMo, SePay hoặc xử lý tiền mặt/chuyển khoản tại quầy tùy luồng.',
         '- Sau khi thanh toán được xác nhận, booking chuyển sang trạng thái phù hợp như deposited/confirmed để có thể check-in.',
@@ -408,7 +408,7 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
 
     if (this.includesAny(lower, ['shop', 'phu kien', 'san pham', 'don hang', 'kho'])) {
       return [
-        'BadmintonHub ngoài đặt sân còn có shop và quản lý kho:',
+        'ĐĨNH LÊ BADMINTON ngoài đặt sân còn có shop và quản lý kho:',
         '',
         '- User vào /shop để mua phụ kiện cầu lông, thêm vào giỏ hàng và checkout.',
         '- User xem đơn hàng trong /my-bookings cùng khu vực lịch đặt.',
@@ -419,7 +419,7 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
     }
 
     return [
-      'Mình là trợ lý BadmintonHub. Mình có thể giải thích chi tiết các phần chính của dự án:',
+      'Mình là trợ lý ĐĨNH LÊ BADMINTON. Mình có thể giải thích chi tiết các phần chính của dự án:',
       '',
       '- User: xem sân, đặt sân thường, đặt lịch cố định, đổi lịch, thanh toán, check-in, xem lịch đặt và mua phụ kiện.',
       '- Nhân viên: quản lý booking theo ngày/tuần/tháng, check-in, hoàn thành, xử lý lịch cố định, duyệt/từ chối yêu cầu đổi lịch.',

@@ -35,7 +35,7 @@ export class AuthController {
   }
 
   // POST /api/auth/login  (public)
-  // FE gửi { username, password }, trả về { token, user (snake_case) }
+  // FE gửi { username, password, portal }, trả về { token, user (snake_case) }
   @Public()
   @Throttle({ default: { ttl: 60000, limit: 5 } })  // 5 req / 60s — chống brute-force mật khẩu
   @Post('login')

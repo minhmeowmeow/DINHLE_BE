@@ -28,6 +28,7 @@ export class PaymentService {
         booking: true,
         order: true,
         fixedSchedule: { select: { id: true, userId: true, status: true } },
+        tuitionStatement: { select: { id: true, studentId: true, status: true } },
       },
     })
     if (!invoice) throw new NotFoundException('Không tìm thấy hóa đơn')
@@ -42,8 +43,11 @@ export class PaymentService {
       const orderCanStillPay =
         invoice.orderId &&
         invoice.order?.status === 'pending'
+      const tuitionCanStillPay =
+        invoice.tuitionStatementId &&
+        invoice.tuitionStatement?.status === 'issued'
 
-      if (!bookingCanStillPay && !fixedScheduleCanStillPay && !orderCanStillPay) {
+      if (!bookingCanStillPay && !fixedScheduleCanStillPay && !orderCanStillPay && !tuitionCanStillPay) {
         throw new BadRequestException('Phiên giữ chỗ đã hết hạn hoặc đã bị hủy. Vui lòng chọn lại lịch.')
       }
 
@@ -83,6 +87,13 @@ export class PaymentService {
     if (invoice.fixedScheduleId) {
       await this.prisma.fixedSchedule.update({
         where: { id: invoice.fixedScheduleId },
+        data: { paymentMethod: dto.method },
+        select: { id: true },
+      })
+    }
+    if (invoice.tuitionStatementId) {
+      await this.prisma.tuitionStatement.update({
+        where: { id: invoice.tuitionStatementId },
         data: { paymentMethod: dto.method },
         select: { id: true },
       })
@@ -143,6 +154,7 @@ export class PaymentService {
       const result: Record<string, any> = {
         paymentId: payment.id,
         method: 'sepay',
+        sepayEnv: this.sepay.getEnv(),
         amount,
       }
 
@@ -168,8 +180,13 @@ export class PaymentService {
             invoice.booking?.userId ||
             invoice.order?.userId ||
             invoice.fixedSchedule?.userId ||
+            invoice.tuitionStatement?.studentId ||
             null,
-          cancelPath: invoice.fixedScheduleId ? '/payment/sepay/cancel' : undefined,
+          cancelPath: invoice.fixedScheduleId
+            ? '/payment/sepay/cancel'
+            : invoice.tuitionStatementId
+              ? '/student'
+              : undefined,
         })
         result.checkoutUrl = checkout.checkoutUrl
         result.formFields = checkout.fields
@@ -288,19 +305,21 @@ export class PaymentService {
             order: true,
             booking: true,
             fixedSchedule: { select: { id: true, userId: true, status: true } },
+            tuitionStatement: { select: { id: true, studentId: true, status: true } },
           },
         },
       },
     })
     if (!payment) throw new NotFoundException('Không tìm thấy giao dịch')
 
-    // Ownership check: admin/employee xem tất cả, user chỉ xem của mình
+    // Ownership check: admin/employee xem tất cả, user/student chỉ xem của mình
     if (user.role !== 'admin' && user.role !== 'employee') {
       const inv = payment.invoice
       const isOwner =
-        (inv.order?.userId         != null && inv.order.userId         === user.id) ||
-        (inv.booking?.userId       != null && inv.booking.userId       === user.id) ||
-        (inv.fixedSchedule?.userId != null && inv.fixedSchedule.userId === user.id)
+        (inv.order?.userId               != null && inv.order.userId               === user.id) ||
+        (inv.booking?.userId             != null && inv.booking.userId             === user.id) ||
+        (inv.fixedSchedule?.userId       != null && inv.fixedSchedule.userId       === user.id) ||
+        (inv.tuitionStatement?.studentId != null && inv.tuitionStatement.studentId === user.id)
       if (!isOwner) {
         throw new ForbiddenException('Bạn không có quyền xem giao dịch này')
       }
@@ -388,6 +407,17 @@ export class PaymentService {
           data:  { status: 'booked' },
         })
       }
+
+      if (invoice.tuitionStatementId) {
+        await tx.tuitionStatement.update({
+          where: { id: invoice.tuitionStatementId },
+          data:  {
+            status: 'paid',
+            paidAt: new Date(),
+            paymentMethod: payment.method,
+          },
+        })
+      }
     })
 
     // ── Gửi email xác nhận kèm QR sau khi payment gateway confirm ──
@@ -425,10 +455,58 @@ export class PaymentService {
   }
 
   private buildOrderInfo(invoice: any): string {
-    if (invoice.bookingId)       return `Thanh toan dat san - ${invoice.code}`
-    if (invoice.fixedScheduleId) return `Thanh toan lich co dinh - ${invoice.code}`
-    if (invoice.orderId)         return `Thanh toan don hang - ${invoice.code}`
+    if (invoice.bookingId)          return `Thanh toan dat san - ${invoice.code}`
+    if (invoice.fixedScheduleId)    return `Thanh toan lich co dinh - ${invoice.code}`
+    if (invoice.orderId)            return `Thanh toan don hang - ${invoice.code}`
+    if (invoice.tuitionStatementId) return `Thanh toan hoc phi - ${invoice.code}`
     return `Thanh toan - ${invoice.code}`
+  }
+
+  /**
+   * Hỗ trợ môi trường Sandbox / Localhost: giả lập webhook SePay chuyển khoản thành công
+   * (chỉ bật khi SEPAY_ENV !== 'production')
+   */
+  async simulateSepayPaid(invoiceId: string, user: any) {
+    if (this.sepay.getEnv() === 'production') {
+      throw new ForbiddenException('Chức năng giả lập SePay chỉ khả dụng ở môi trường sandbox')
+    }
+
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      include: {
+        order: true,
+        booking: true,
+        fixedSchedule: { select: { userId: true } },
+        tuitionStatement: { select: { studentId: true } },
+      },
+    })
+    if (!invoice) throw new NotFoundException('Không tìm thấy hóa đơn')
+
+    if (user.role !== 'admin' && user.role !== 'employee') {
+      const isOwner =
+        invoice.order?.userId === user.id ||
+        invoice.booking?.userId === user.id ||
+        invoice.fixedSchedule?.userId === user.id ||
+        invoice.tuitionStatement?.studentId === user.id
+      if (!isOwner) throw new ForbiddenException('Bạn không có quyền thao tác hóa đơn này')
+    }
+
+    const secret = this.sepay.getWebhookSecret()
+    const amount = Number(invoice.totalSnapshot)
+    await this.handleSepayIpn(
+      {
+        id: Date.now(),
+        gateway: 'MBBank',
+        transferType: 'in',
+        transferAmount: amount,
+        code: invoice.code,
+        content: `Thanh toan SePay ${invoice.code}`,
+        referenceCode: `SIM-${Date.now()}`,
+      },
+      secret ? { Authorization: `Apikey ${secret}` } : {},
+    )
+
+    return { success: true, invoiceCode: invoice.code, paidAmount: amount }
   }
 
   private async cancelExpiredPendingOrder(invoice: any) {

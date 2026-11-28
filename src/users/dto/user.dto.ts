@@ -23,7 +23,7 @@ export class CreateUserDto {
   @IsString()
   phone: string
 
-  @IsEnum(['user', 'admin', 'employee'], { message: 'role phải là user, admin, hoặc employee' })
+  @IsEnum(['user', 'admin', 'employee', 'coach', 'student'], { message: 'role phải là user, admin, employee, coach hoặc student' })
   @IsOptional()
   role?: string
 
@@ -44,6 +44,12 @@ export class CreateUserDto {
   @Min(1)
   @IsOptional()
   warehouse_id?: number
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  branch_id?: number
 }
 
 export class UpdateUserDto {
@@ -59,7 +65,7 @@ export class UpdateUserDto {
   @IsOptional()
   phone?: string
 
-  @IsEnum(['user', 'admin', 'employee'])
+  @IsEnum(['user', 'admin', 'employee', 'coach', 'student'])
   @IsOptional()
   role?: string
 
@@ -80,6 +86,12 @@ export class UpdateUserDto {
   @Min(1)
   @IsOptional()
   warehouse_id?: number | null
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  branch_id?: number | null
 }
 
 export class ResetPasswordDto {

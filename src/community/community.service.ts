@@ -1350,7 +1350,7 @@ export class CommunityService {
     return this.prisma.communityProfile.create({
       data: {
         userId,
-        bio: `${user.fullName} đang tham gia cộng đồng cầu lông BadmintonHub.`,
+        bio: `${user.fullName} đang tham gia cộng đồng cầu lông ĐĨNH LÊ BADMINTON.`,
         level: CommunityLevel.intermediate,
         avatar: null,
         coverImage: null,

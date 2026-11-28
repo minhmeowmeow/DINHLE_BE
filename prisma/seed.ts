@@ -32,7 +32,7 @@ async function main() {
       lng: 105.7826,
       phone: '024 1234 5678',
       email: 'caugiay@badmintonhub.vn',
-      isActive: true,
+      isActive: false,
     },
   })
 
@@ -47,7 +47,7 @@ async function main() {
       lng: 105.8041,
       phone: '024 2345 6789',
       email: 'thanhxuan@badmintonhub.vn',
-      isActive: true,
+      isActive: false,
     },
   })
 
@@ -62,11 +62,11 @@ async function main() {
       lng: 105.8829,
       phone: '024 3456 7890',
       email: 'longbien@badmintonhub.vn',
-      isActive: true,
+      isActive: false,
     },
   })
 
-  console.log('✅ Đã tạo 3 chi nhánh')
+  console.log('✅ Đã chuẩn bị chi nhánh mẫu lưu trữ')
 
   // ═══════════════════════════════════════════════
   // 2. COURTS — Sân cầu lông
@@ -650,8 +650,6 @@ async function main() {
   console.log(`✅ Tồn kho: ${skuList.length} sản phẩm × ${Object.keys(warehouseStock).length} kho = ${skuList.length * Object.keys(warehouseStock).length} bản ghi`)
   console.log('\n🎉 Seed hoàn tất!')
   console.log('─────────────────────────────────')
-  console.log('📍 Chi nhánh: 3')
-  console.log('🏸 Sân: 7')
   console.log(`📦 Sản phẩm: ${products.length}`)
   console.log('👤 Admin: admin / Admin@123')
   console.log('👤 Employee: employee1 / Employee@123')

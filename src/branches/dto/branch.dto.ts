@@ -1,7 +1,11 @@
 import { PartialType } from '@nestjs/mapped-types';
-import { IsString, IsNumber, IsBoolean, IsOptional, IsEmail } from 'class-validator';
+import { IsString, IsNumber, IsBoolean, IsOptional, IsEmail, Matches } from 'class-validator';
 
 export class CreateBranchDto {
+  @IsOptional()
+  @Matches(/^[A-ZĐ][A-ZĐ0-9]{0,7}$/)
+  code?: string;
+
   @IsString()          // ← Bắt buộc phải là chuỗi
   name: string;        // Tên chi nhánh: "BadmintonHub Cầu Giấy"
 

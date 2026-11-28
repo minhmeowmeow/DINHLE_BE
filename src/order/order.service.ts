@@ -333,7 +333,9 @@ export class OrderService {
     })
     if (!order) throw new NotFoundException('Không tìm thấy đơn hàng')
     const enriched = (await this.attachWarehouseNames([order]))[0]
-    if (user.role === 'admin' || user.role === 'employee') return this.transform(enriched)
+    if (user.role === 'admin' || (user.role === 'employee' && (!user.branchId || user.warehouseId))) {
+      return this.transform(enriched)
+    }
     if (order.userId && order.userId === user.id) return this.transform(enriched)
     throw new ForbiddenException('Bạn không có quyền xem đơn hàng này')
   }
@@ -510,7 +512,8 @@ export class OrderService {
 
     const order = await this.prisma.order.findUnique({ where: { id: resolvedId } })
     if (!order) throw new NotFoundException('Không tìm thấy đơn hàng')
-    if (user.role !== 'admin' && user.role !== 'employee' && order.userId !== user.id) {
+    const isStaff = user.role === 'admin' || (user.role === 'employee' && (!user.branchId || user.warehouseId))
+    if (!isStaff && order.userId !== user.id) {
       throw new ForbiddenException('Bạn không có quyền xem hóa đơn này')
     }
 

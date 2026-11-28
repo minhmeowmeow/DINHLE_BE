@@ -12,10 +12,13 @@ import { CreateCourtDto, UpdateCourtDto, CreateReviewDto } from './dto/court.dto
 import { Roles } from 'src/auth/decorators';
 import { UpdateBookingStatusDto } from 'src/bookings/dto/booking.dto';
 import {
+  COURT_OPEN_HOUR,
+  COURT_CLOSE_HOUR,
   expireStaleBookingHolds,
   isSlotStartInPast,
   normalizeDate,
 } from '../bookings/booking.helpers';
+import { getCourtTrainingRanges, trainingOverlapsHour } from '../bookings/court-training-schedule';
 
 @Injectable()
 export class CourtsService {
@@ -64,6 +67,7 @@ export class CourtsService {
   async findAll(filters: { branchId?: number; type?: string; indoor?: boolean; includeUnavailable?: boolean }) {
     const courts = await this.prisma.court.findMany({
       where: {
+        branch: { isActive: true },
         ...(filters.includeUnavailable ? {} : { available: true }),
         ...(filters.branchId && { branchId: filters.branchId }),
         ...(filters.type && { type: filters.type as any }),
@@ -76,7 +80,7 @@ export class CourtsService {
         amenities: true,
         _count: { select: { reviews: true } },
       },
-      orderBy: { rating: 'desc' },
+      orderBy: [{ rating: 'desc' }, { id: 'asc' }],
     });
     return courts.map(c => this.mapCourt(c));
   }
@@ -122,30 +126,27 @@ export class CourtsService {
     if (!court.available) throw new BadRequestException('Sân hiện đang đóng cửa');
 
     // Tạo tất cả slot từ 06:00 → 21:00
-    const allSlots = Array.from({ length: 16 }, (_, i) => {
-      const h = i + 6;
+    const allSlots = Array.from({ length: COURT_CLOSE_HOUR - COURT_OPEN_HOUR }, (_, i) => {
+      const h = i + COURT_OPEN_HOUR;
       return `${String(h).padStart(2, '0')}:00`;
     });
 
     // Slot đã bị đặt/giữ trong ngày
-    const bookedSlots = await this.prisma.courtSlot.findMany({
-      where: {
-        courtId,
-        slotDate: normalizeDate(date),
-        status: { in: ['booked', 'hold'] },
-      },
-      select: { time: true, status: true },
-    });
-
-    const bookedMap = new Map(bookedSlots.map((s) => [s.time, s.status]));
     const slotDate = normalizeDate(date);
-
-    return allSlots.map((time) => ({
-      time,
-      available: !bookedMap.has(time) && !isSlotStartInPast(slotDate, time),
-      status: bookedMap.get(time) || (isSlotStartInPast(slotDate, time) ? 'past' : 'available'),
-      price: Number(court.price),
-    }));
+    const [bookedSlots, training] = await Promise.all([
+      this.prisma.courtSlot.findMany({
+        where: { courtId, slotDate, status: { in: ['booked', 'hold'] } },
+        select: { time: true, status: true },
+      }),
+      getCourtTrainingRanges(this.prisma, slotDate, { courtId }),
+    ]);
+    const bookedMap = new Map(bookedSlots.map((s) => [s.time, s.status]));
+    return allSlots.map((time) => {
+      const status = training.some((range) => trainingOverlapsHour(range, time))
+        ? 'training'
+        : bookedMap.get(time) ?? (isSlotStartInPast(slotDate, time) ? 'past' : 'available');
+      return { time, available: status === 'available', status, price: Number(court.price) };
+    });
   }
 
   // ─────────────────────────────────────────────

@@ -1,0 +1,561 @@
+import { BadRequestException, ForbiddenException } from '@nestjs/common'
+import { TrainingService } from './training.service'
+
+describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leave Requests & Finalize)', () => {
+  let service: TrainingService
+  let prisma: any
+
+  beforeEach(() => {
+    prisma = {
+      branch: {
+        findUnique: jest.fn().mockResolvedValue({ id: 1, code: 'CS1', isActive: true }),
+      },
+      studentCodeSequence: {
+        upsert: jest.fn().mockResolvedValue({ lastNumber: 1 }),
+      },
+      trainingPackage: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+      trainingClass: {
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        updateMany: jest.fn(),
+        delete: jest.fn(),
+        deleteMany: jest.fn(),
+      },
+      trainingConsultation: {
+        findMany: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      packagePriceHistory: {
+        create: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      studentProfile: {
+        findFirst: jest.fn(),
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+      },
+      studentPriceHistory: {
+        create: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      studentLeaveRequest: {
+        findFirst: jest.fn(),
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      user: {
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        delete: jest.fn(),
+      },
+      classEnrollment: {
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      classSession: {
+        findFirst: jest.fn(),
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      attendance: {
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        upsert: jest.fn(),
+        delete: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      tuitionStatement: {
+        create: jest.fn(),
+        findUnique: jest.fn(),
+      },
+      invoice: {
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      booking: {
+        updateMany: jest.fn(),
+      },
+      fixedSchedule: {
+        updateMany: jest.fn(),
+      },
+      order: {
+        updateMany: jest.fn(),
+      },
+      review: {
+        deleteMany: jest.fn(),
+      },
+    }
+    prisma.$transaction = jest.fn(async (cb: any) => {
+      if (typeof cb === 'function') return cb(prisma)
+      return Promise.all(cb)
+    })
+    service = new TrainingService(prisma)
+  })
+
+  it('counts exact calendar weekdays (8 sessions vs 9 sessions) and handles mid-month start date', () => {
+    const feb = service.computeScheduledDatesForMonth(
+      '2026-02',
+      [
+        {
+          classId: 1,
+          className: 'Lớp Lớn',
+          classWeekdays: [1, 3, 5, 0],
+          registeredWeekdays: [1, 3],
+          startDate: '2026-02-01',
+          isActive: true,
+        },
+      ],
+      '2026-02-01',
+    )
+    expect(feb.scheduledSessions).toBe(8)
+    expect(feb.scheduledSessions * 150000).toBe(1200000)
+    expect(feb.breakdownByClass[0].makeupWeekdays).toEqual([5, 0])
+
+    const novFull = service.computeScheduledDatesForMonth(
+      '2026-11',
+      [
+        {
+          classId: 1,
+          className: 'Lớp Lớn',
+          classWeekdays: [1, 3, 5, 0],
+          registeredWeekdays: [1, 3],
+          startDate: '2026-11-01',
+          isActive: true,
+        },
+      ],
+      '2026-11-01',
+    )
+    expect(novFull.scheduledSessions).toBe(9)
+
+    const novMid = service.computeScheduledDatesForMonth(
+      '2026-11',
+      [
+        {
+          classId: 1,
+          className: 'Lớp Lớn',
+          classWeekdays: [1, 3, 5, 0],
+          registeredWeekdays: [1, 3],
+          startDate: '2026-11-18',
+          isActive: true,
+        },
+      ],
+      '2026-11-18',
+    )
+    expect(novMid.midMonthApplied).toBe(true)
+    expect(novMid.scheduledSessions).toBe(4)
+  })
+
+  it('validates private class quotas (only 5, 10, 15, 20 sessions)', async () => {
+    await expect(
+      service.createStudent(
+        {
+          fullName: 'Học viên Kèm riêng',
+          branchId: 1,
+          trainingMode: 'private',
+          packageTotalSessions: 12,
+        },
+        'admin-uuid',
+      ),
+    ).rejects.toThrow('Lớp riêng chỉ áp dụng các gói 5, 10, 15 hoặc 20 buổi')
+  })
+
+  it.each([
+    ['family', 'Lớp kèm riêng · Nhóm gia đình · Gói 15 buổi'],
+    ['friends', 'Lớp kèm riêng · Nhóm bạn bè · Gói 15 buổi'],
+    [null, 'Lớp kèm riêng · Gói 15 buổi'],
+  ] as const)('saves a private package for group %s without an age selection', async (groupType, packageName) => {
+    prisma.user.create.mockResolvedValue({ id: 'student-1' })
+    prisma.studentProfile.findUnique.mockImplementation(async ({ where }) =>
+      where.userId ? prisma.studentProfile.create.mock.calls[0][0].data : null,
+    )
+
+    const result = await service.createStudent({
+      fullName: 'Học viên Kèm riêng',
+      branchId: 1,
+      trainingMode: 'private',
+      groupType,
+      packageTotalSessions: 15,
+    }, 'admin-uuid')
+
+    expect(result.student).toMatchObject({ trainingMode: 'private', groupType, packageTotalSessions: 15 })
+    expect(result.issuedCredentials.packageName).toBe(packageName)
+  })
+
+  it('rejects a private group class when the student explicitly registers alone', async () => {
+    prisma.trainingClass.findUnique.mockResolvedValue({
+      isActive: true,
+      branchId: 1,
+      classType: 'private',
+      groupType: 'family',
+      capacity: 4,
+      _count: { enrollments: 0 },
+    })
+
+    await expect(service.createStudent({
+      fullName: 'Học viên Kèm riêng',
+      classId: 1,
+      trainingMode: 'private',
+      groupType: null,
+    }, 'admin-uuid')).rejects.toThrow('Học viên và lớp phải cùng cơ sở và loại lớp')
+    expect(prisma.user.create).not.toHaveBeenCalled()
+  })
+
+  it('enforces class-start time gate for Coach and locks Coach edits after end-of-session finalize', async () => {
+    // Giả lập đồng hồ VN hiện tại là 07:30 ngày 2026-11-28 (ca học bắt đầu lúc 08:00)
+    jest.spyOn(service as any, 'getVietnamNow').mockReturnValue({
+      dateStr: '2026-11-28',
+      dow: 6,
+      minutes: 7 * 60 + 30,
+    })
+
+    prisma.trainingClass.findUnique.mockResolvedValue({
+      id: 2,
+      coachId: 'coach-owner',
+      timeStart: '08:00',
+      timeEnd: '09:30',
+      courtId: 1,
+    })
+
+    // HLV mở sổ lúc 07:30 (trước 08:00) -> bị chặn ForbiddenException
+    await expect(
+      service.openOrGetSession(
+        2,
+        { sessionDate: '2026-11-28' },
+        { id: 'coach-owner', role: 'coach' },
+      ),
+    ).rejects.toThrow(ForbiddenException)
+
+    // Đúng 08:05 (đã đến giờ vào lớp) -> HLV được phép mở sổ và chốt điểm danh cuối buổi
+    ;(service as any).getVietnamNow.mockReturnValue({
+      dateStr: '2026-11-28',
+      dow: 6,
+      minutes: 8 * 60 + 5,
+    })
+
+    prisma.classSession.findUnique.mockResolvedValue({
+      id: 'sess-1',
+      classId: 2,
+      status: 'scheduled',
+      finalizedAt: null,
+      sessionDate: new Date('2026-11-28T00:00:00.000Z'),
+      timeStart: '08:00',
+      timeEnd: '09:30',
+      class: {
+        id: 2,
+        coachId: 'coach-owner',
+        classType: 'monthly',
+        weekdays: [6, 0],
+        extraSessionFee: 150000,
+        enrollments: [
+          {
+            studentId: 'stu-1',
+            isActive: true,
+            registeredWeekdays: [6, 0],
+            startDate: new Date('2026-11-01T00:00:00.000Z'),
+          },
+          {
+            studentId: 'stu-2',
+            isActive: true,
+            registeredWeekdays: [6, 0],
+            startDate: new Date('2026-11-01T00:00:00.000Z'),
+          },
+        ],
+      },
+      attendances: [],
+    })
+    prisma.studentLeaveRequest.findMany.mockResolvedValue([])
+    prisma.studentProfile.findMany.mockResolvedValue([
+      { userId: 'stu-1', studentCode: 'HV-01', lockedPricePerSession: 150000 },
+      { userId: 'stu-2', studentCode: 'HV-02', lockedPricePerSession: 150000 },
+    ])
+    jest.spyOn(service, 'getSessionDetail').mockResolvedValue({ id: 'sess-1', isFinalized: true } as any)
+
+    // Chốt điểm danh cuối buổi (finalize = true) với 3 trạng thái chuẩn (present, late, absent)
+    await service.saveSessionAttendance(
+      'sess-1',
+      {
+        items: [
+          { studentId: 'stu-1', status: 'present' },
+          { studentId: 'stu-2', status: 'late' },
+        ],
+        finalize: true,
+      },
+      { id: 'coach-owner', role: 'coach' },
+    )
+
+    expect(prisma.classSession.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'sess-1' },
+        data: expect.objectContaining({
+          status: 'completed',
+          scheduledHeadcount: 2,
+          approvedLeaveCount: 0,
+          effectiveHeadcount: 2,
+          finalizedAt: expect.any(Date),
+        }),
+      }),
+    )
+
+    // Sau khi đã chốt cuối buổi, HLV không được phép sửa lại nữa -> ForbiddenException
+    prisma.classSession.findUnique.mockResolvedValueOnce({
+      id: 'sess-1',
+      classId: 2,
+      status: 'completed',
+      finalizedAt: new Date(),
+      sessionDate: new Date('2026-11-28T00:00:00.000Z'),
+      timeStart: '08:00',
+      timeEnd: '09:30',
+      class: { id: 2, coachId: 'coach-owner', classType: 'monthly', enrollments: [] },
+      attendances: [],
+    })
+    await expect(
+      service.saveSessionAttendance(
+        'sess-1',
+        { items: [] },
+        { id: 'coach-owner', role: 'coach' },
+      ),
+    ).rejects.toThrow(ForbiddenException)
+  })
+
+  it('deducts headcount when leave request is approved, notifies only Admin, and allows ONLY Admin to cancel approved leave', async () => {
+    const classWith3Students = {
+      id: 5,
+      code: 'LOP-NHI-01',
+      name: 'Lớp Nhí T3-T5-T7-CN',
+      coachId: 'coach-1',
+      classType: 'monthly',
+      weekdays: [2, 4, 6, 0],
+      enrollments: [
+        { studentId: 's1', isActive: true, registeredWeekdays: [6, 0], startDate: new Date('2026-11-01T00:00:00.000Z') },
+        { studentId: 's2', isActive: true, registeredWeekdays: [6, 0], startDate: new Date('2026-11-01T00:00:00.000Z') },
+        { studentId: 's3', isActive: true, registeredWeekdays: [6, 0], startDate: new Date('2026-11-01T00:00:00.000Z') },
+      ],
+    }
+
+    // 1. HLV duyệt phiếu xin nghỉ -> sĩ số buổi từ 3 giảm còn 2
+    prisma.studentLeaveRequest.findUnique.mockResolvedValue({
+      id: 'lr-1',
+      studentId: 's1',
+      classId: 5,
+      leaveDate: new Date('2026-11-28T00:00:00.000Z'),
+      reason: 'Bận thi học kỳ',
+      preference: 'makeup',
+      status: 'pending',
+      class: classWith3Students,
+      student: { lockedPricePerSession: 150000 },
+    })
+    prisma.studentLeaveRequest.update.mockResolvedValue({
+      id: 'lr-1',
+      studentId: 's1',
+      classId: 5,
+      leaveDate: new Date('2026-11-28T00:00:00.000Z'),
+      reason: 'Bận thi học kỳ',
+      preference: 'makeup',
+      status: 'approved',
+      student: { studentCode: 'HV-01', user: { fullName: 'Bé An' } },
+      class: { id: 5, code: 'LOP-NHI-01', name: 'Lớp Nhí', timeStart: '08:00', timeEnd: '09:30' },
+      reviewedBy: { fullName: 'HLV Hà', role: 'coach' },
+    })
+    prisma.studentLeaveRequest.findMany.mockResolvedValue([{ studentId: 's1' }])
+    prisma.classSession.findFirst.mockResolvedValue({
+      id: 'sess-5',
+      classId: 5,
+      status: 'scheduled',
+    })
+    prisma.attendance.findUnique.mockResolvedValue(null)
+
+    const reviewed = await service.reviewLeaveRequest(
+      'lr-1',
+      { action: 'approve' },
+      { id: 'coach-1', role: 'coach' },
+    )
+    expect(reviewed.status).toBe('approved')
+    expect(prisma.classSession.update).toHaveBeenCalledWith({
+      where: { id: 'sess-5' },
+      data: {
+        scheduledHeadcount: 3,
+        approvedLeaveCount: 1,
+        effectiveHeadcount: 2,
+      },
+    })
+
+    // 2. HLV cố tình gọi hủy phiếu nghỉ -> bị chặn tuyệt đối (ForbiddenException)
+    await expect(
+      service.cancelLeaveRequest('lr-1', {}, { id: 'coach-1', role: 'coach' }),
+    ).rejects.toThrow(ForbiddenException)
+
+    // 3. Admin hủy phiếu ĐÃ DUYỆT -> thành công và hoàn lại sĩ số buổi học từ 2 lên 3!
+    prisma.studentLeaveRequest.findUnique.mockResolvedValue({
+      id: 'lr-1',
+      studentId: 's1',
+      classId: 5,
+      leaveDate: new Date('2026-11-28T00:00:00.000Z'),
+      status: 'approved',
+      class: classWith3Students,
+    })
+    prisma.studentLeaveRequest.update.mockResolvedValue({
+      id: 'lr-1',
+      studentId: 's1',
+      classId: 5,
+      leaveDate: new Date('2026-11-28T00:00:00.000Z'),
+      reason: 'Bận thi học kỳ',
+      preference: 'makeup',
+      status: 'cancelled',
+      student: { studentCode: 'HV-01', user: { fullName: 'Bé An' } },
+      class: { id: 5, code: 'LOP-NHI-01', name: 'Lớp Nhí', timeStart: '08:00', timeEnd: '09:30' },
+      cancelledBy: { fullName: 'Admin' },
+    })
+    prisma.studentLeaveRequest.findMany.mockResolvedValue([]) // không còn phiếu approved nào
+
+    const cancelled = await service.cancelLeaveRequest(
+      'lr-1',
+      { cancelNote: 'Học viên đi học lại' },
+      { id: 'admin-1', role: 'admin' },
+    )
+    expect(cancelled.status).toBe('cancelled')
+    expect(prisma.classSession.update).toHaveBeenLastCalledWith({
+      where: { id: 'sess-5' },
+      data: {
+        scheduledHeadcount: 3,
+        approvedLeaveCount: 0,
+        effectiveHeadcount: 3,
+      },
+    })
+
+    // 4. Thông báo phiếu xin nghỉ mới chỉ gửi cho Admin, KHÔNG gửi cho HLV
+    prisma.trainingConsultation.findMany.mockResolvedValue([])
+    prisma.studentLeaveRequest.findMany.mockResolvedValue([
+      {
+        id: 'lr-pending-99',
+        leaveDate: new Date('2026-11-29T00:00:00.000Z'),
+        reason: 'Nghỉ ốm',
+        createdAt: new Date(),
+        student: { studentCode: 'HV-02', user: { fullName: 'Minh' } },
+        class: { name: 'Lớp Nhí' },
+      },
+    ])
+    prisma.trainingClass.findMany.mockResolvedValue([])
+    prisma.attendance.findMany.mockResolvedValue([])
+
+    const adminNotifs = await service.getTrainingNotifications({ id: 'admin-1', role: 'admin' })
+    const coachNotifs = await service.getTrainingNotifications({ id: 'coach-1', role: 'coach' })
+    expect(adminNotifs.some((n) => n.id === 'leave-req-pending-lr-pending-99')).toBe(true)
+    expect(coachNotifs.some((n) => n.id.startsWith('leave-req-pending-'))).toBe(false)
+  })
+
+  it('hides all pricing fields when viewer role is coach', async () => {
+    prisma.trainingClass.findMany.mockResolvedValue([
+      {
+        id: 1,
+        code: 'LOP-LON-01',
+        name: 'Lớp Lớn',
+        classType: 'monthly',
+        audience: 'adult',
+        pricePerSession: 150000,
+        extraSessionFee: 150000,
+        coachId: 'coach-1',
+        branchId: 1,
+        weekdays: [1, 3, 5],
+        timeStart: '18:00',
+        timeEnd: '19:30',
+        capacity: 14,
+        isActive: true,
+        enrollments: [
+          {
+            isActive: true,
+            registeredWeekdays: [1, 3],
+            joinedAt: new Date(),
+            student: {
+              userId: 's1',
+              studentCode: 'HV-01',
+              lockedPricePerSession: 150000,
+              user: { fullName: 'Học viên A' },
+            },
+          },
+        ],
+      },
+    ])
+
+    const coachView = await service.listClasses({}, { id: 'coach-1', role: 'coach' })
+    expect(coachView[0].pricePerSession).toBe(0)
+    expect(coachView[0].extraSessionFee).toBe(0)
+    expect(coachView[0].students[0].lockedPricePerSession).toBe(0)
+
+    const adminView = await service.listClasses({}, { id: 'admin-1', role: 'admin' })
+    expect(adminView[0].pricePerSession).toBe(150000)
+    expect(adminView[0].extraSessionFee).toBe(150000)
+    expect(adminView[0].students[0].lockedPricePerSession).toBe(150000)
+  })
+
+  it('deletes classes, coaches (with transfer or cascade), and students safely', async () => {
+    // 1. Delete Class
+    prisma.trainingClass.findUnique.mockResolvedValue({
+      id: 9,
+      code: 'LOP-NHI-09',
+      name: 'Lớp Nhí 09',
+    })
+    const delClassRes = await service.deleteClass(9)
+    expect(delClassRes.message).toContain('LOP-NHI-09')
+    expect(prisma.trainingClass.delete).toHaveBeenCalledWith({ where: { id: 9 } })
+
+    // 2. Delete Coach with assigned classes: rejects without option, succeeds when transferring to another coach
+    prisma.user.findUnique.mockImplementation(async ({ where }: any) => {
+      if (where.id === 'coach-del') {
+        return {
+          id: 'coach-del',
+          role: 'coach',
+          fullName: 'HLV A',
+          coachedClasses: [{ id: 10, name: 'Lớp 10' }],
+        }
+      }
+      if (where.id === 'coach-target') {
+        return { id: 'coach-target', role: 'coach', fullName: 'HLV B' }
+      }
+      return null
+    })
+
+    await expect(service.deleteCoach('coach-del', {}, 'admin-1')).rejects.toThrow(
+      BadRequestException,
+    )
+
+    const delCoachRes = await service.deleteCoach(
+      'coach-del',
+      { transferToCoachId: 'coach-target' },
+      'admin-1',
+    )
+    expect(delCoachRes.message).toContain('HLV A')
+    expect(prisma.trainingClass.updateMany).toHaveBeenCalledWith({
+      where: { coachId: 'coach-del' },
+      data: { coachId: 'coach-target' },
+    })
+    expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'coach-del' } })
+
+    // 3. Delete Student: unlinks invoice & makeupForId, then deletes user
+    prisma.studentProfile.findUnique.mockResolvedValue({
+      userId: 'stu-del',
+      studentCode: 'CS1-NHI-0001',
+      user: { id: 'stu-del', fullName: 'Nguyễn An' },
+    })
+    const delStuRes = await service.deleteStudent('stu-del', 'admin-1')
+    expect(delStuRes.message).toContain('CS1-NHI-0001')
+    expect(prisma.invoice.updateMany).toHaveBeenCalledWith({
+      where: { tuitionStatement: { studentId: 'stu-del' } },
+      data: { tuitionStatementId: null },
+    })
+    expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'stu-del' } })
+  })
+})

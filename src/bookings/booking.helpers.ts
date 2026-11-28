@@ -10,12 +10,18 @@ import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { FixedScheduleCycle } from './dto/booking.dto';
+import { getBusinessNowParts } from '../common/business-time';
+import { getCourtTrainingRanges, trainingConflicts } from './court-training-schedule';
+
+export { BUSINESS_TIME_ZONE, getBusinessNowParts } from '../common/business-time';
 
 // ═══════════════════════════════════════════════════════════════
 // TYPE EXPORTS
 // ═══════════════════════════════════════════════════════════════
 
 export type DbClient = Prisma.TransactionClient | PrismaService;
+export const COURT_OPEN_HOUR = 6;
+export const COURT_CLOSE_HOUR = 22;
 
 export interface ConflictSlot {
   time: string;
@@ -97,13 +103,7 @@ export function normalizeDate(value: string | Date): Date {
  * Ví dụ: 23:00 đêm VN = 16:00 UTC (cùng ngày) → vẫn đúng.
  */
 export function getTodayVN(): Date {
-  const now = new Date();
-  // Cộng offset UTC+7 rồi lấy ngày UTC → tương đương ngày VN hiện tại
-  const vnOffsetMs = 7 * 60 * 60 * 1000;
-  const vnNow = new Date(now.getTime() + vnOffsetMs);
-  // Đặt về 00:00:00 UTC (= 07:00 VN) để so sánh
-  vnNow.setUTCHours(0, 0, 0, 0);
-  return vnNow;
+  return normalizeDate(getBusinessNowParts().dateToken);
 }
 
 /**
@@ -166,29 +166,6 @@ export function buildHourSlots(timeStart: string, timeEnd: string): string[] {
     slots.push(`${String(h).padStart(2, '0')}:00`);
   }
   return slots;
-}
-
-export const BUSINESS_TIME_ZONE = 'Asia/Ho_Chi_Minh';
-
-export function getBusinessNowParts(now: Date): { dateToken: string; minutes: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: BUSINESS_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(now);
-
-  const get = (type: string) => parts.find((part) => part.type === type)?.value || '0';
-  const hour = Number(get('hour')) % 24;
-  const minute = Number(get('minute'));
-
-  return {
-    dateToken: `${get('year')}-${get('month')}-${get('day')}`,
-    minutes: hour * 60 + minute,
-  };
 }
 
 export function isSlotStartInPast(
@@ -694,20 +671,25 @@ export async function checkSlotConflict(
   courtId: number,
   date: Date,
   hours: string[],
+  requestedRange?: { timeStart: string; timeEnd: string },
 ): Promise<ConflictSlot[]> {
-  return client.courtSlot.findMany({
-    where: {
-      courtId,
-      slotDate: date,
-      time: { in: hours },
-      status: { in: ['booked', 'hold'] },
-      OR: [
-        { bookingId: null },
-        { booking: { is: { status: { not: 'cancelled' } } } },
-      ],
-    },
-    select: { time: true, status: true, bookedBy: true },
-  });
+  const [reserved, training] = await Promise.all([
+    client.courtSlot.findMany({
+      where: {
+        courtId,
+        slotDate: date,
+        time: { in: hours },
+        status: { in: ['booked', 'hold'] },
+        OR: [
+          { bookingId: null },
+          { booking: { is: { status: { not: 'cancelled' } } } },
+        ],
+      },
+      select: { time: true, status: true, bookedBy: true },
+    }),
+    getCourtTrainingRanges(client, date, { courtId }),
+  ]);
+  return [...reserved, ...trainingConflicts(training, hours, requestedRange)];
 }
 
 export const HOLD_EXPIRES_MINUTES = 5;

@@ -76,7 +76,7 @@ export class EmailService {
       <!-- Header -->
       <tr>
         <td style="background:linear-gradient(135deg,#0a2416 0%,#1a5c32 100%);padding:28px 32px;text-align:center;">
-          <p style="margin:0;color:#86efac;font-size:12px;letter-spacing:2px;text-transform:uppercase;">BadmintonHub</p>
+          <p style="margin:0;color:#fecdd3;font-size:12px;letter-spacing:2px;text-transform:uppercase;">ĐĨNH LÊ BADMINTON</p>
           <h1 style="margin:8px 0 0;color:#ffffff;font-size:26px;">🏸 Đặt sân thành công!</h1>
         </td>
       </tr>
@@ -110,7 +110,7 @@ export class EmailService {
             </tr>
             <tr style="border-top:1px solid #dcfce7;">
               <td style="padding:6px 0;color:#6b7280;font-size:14px;">⏰ Giờ chơi</td>
-              <td style="padding:6px 0;font-weight:bold;font-size:16px;color:#16a34a;">${booking.timeStart} – ${booking.timeEnd}</td>
+              <td style="padding:6px 0;font-weight:bold;font-size:16px;color:#bf1825;">${booking.timeStart} – ${booking.timeEnd}</td>
             </tr>
             <tr style="border-top:1px solid #dcfce7;">
               <td style="padding:6px 0;color:#6b7280;font-size:14px;">💳 Thanh toán</td>
@@ -118,7 +118,7 @@ export class EmailService {
             </tr>
             <tr style="border-top:1px solid #dcfce7;">
               <td style="padding:6px 0;color:#6b7280;font-size:14px;">💰 Tổng tiền</td>
-              <td style="padding:6px 0;font-weight:bold;font-size:20px;color:#16a34a;">${amountStr}đ</td>
+              <td style="padding:6px 0;font-weight:bold;font-size:20px;color:#bf1825;">${amountStr}đ</td>
             </tr>
           </table>
 
@@ -127,7 +127,7 @@ export class EmailService {
             style="background:#0a2416;border-radius:16px;padding:28px;text-align:center;margin-bottom:24px;">
             <tr>
               <td align="center">
-                <p style="margin:0 0 4px;color:#86efac;font-size:12px;letter-spacing:1px;text-transform:uppercase;">Mã QR Check-in</p>
+                <p style="margin:0 0 4px;color:#fecdd3;font-size:12px;letter-spacing:1px;text-transform:uppercase;">Mã QR Check-in</p>
                 <p style="margin:0 0 20px;color:#d1fae5;font-size:14px;">Xuất trình khi đến sân để check-in ngay</p>
                 <img
                   src="${qrApiUrl}"
@@ -178,7 +178,7 @@ export class EmailService {
       <!-- Footer -->
       <tr>
         <td style="background:#f9fafb;padding:16px 32px;text-align:center;border-top:1px solid #e5e7eb;">
-          <p style="margin:0;color:#9ca3af;font-size:12px;">© 2025 BadmintonHub · All rights reserved</p>
+          <p style="margin:0;color:#9ca3af;font-size:12px;">© 2025 ĐĨNH LÊ BADMINTON · All rights reserved</p>
         </td>
       </tr>
 
@@ -190,9 +190,9 @@ export class EmailService {
 
     try {
       await this.transporter.sendMail({
-        from: `"BadmintonHub" <${process.env.MAIL_USER}>`,
+        from: `"ĐĨNH LÊ BADMINTON" <${process.env.MAIL_USER}>`,
         to: booking.customerEmail,
-        subject: `🏸 [BadmintonHub] Xác nhận đặt sân ${booking.courtName} – ${dateStr}`,
+        subject: `🏸 [ĐĨNH LÊ BADMINTON] Xác nhận đặt sân ${booking.courtName} – ${dateStr}`,
         html,
       })
       this.logger.log(`✅ Email sent to ${booking.customerEmail} for booking ${booking.id}`)
@@ -241,7 +241,7 @@ export class EmailService {
     <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.08);">
       <tr>
         <td style="background:linear-gradient(135deg,#7f1d1d 0%,#dc2626 100%);padding:28px 32px;text-align:center;">
-          <p style="margin:0;color:#fecaca;font-size:12px;letter-spacing:2px;text-transform:uppercase;">BadmintonHub</p>
+          <p style="margin:0;color:#fecaca;font-size:12px;letter-spacing:2px;text-transform:uppercase;">ĐĨNH LÊ BADMINTON</p>
           <h1 style="margin:8px 0 0;color:#ffffff;font-size:26px;">Booking đã được hủy</h1>
         </td>
       </tr>
@@ -269,7 +269,7 @@ export class EmailService {
             </tr>
           </table>
           <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.7;">
-            Nếu cần hỗ trợ đặt lại sân hoặc giải đáp thêm, vui lòng liên hệ BadmintonHub.
+            Nếu cần hỗ trợ đặt lại sân hoặc giải đáp thêm, vui lòng liên hệ ĐĨNH LÊ BADMINTON.
           </p>
         </td>
       </tr>
@@ -281,9 +281,9 @@ export class EmailService {
 
     try {
       const info = await this.transporter.sendMail({
-        from: `"BadmintonHub" <${process.env.MAIL_USER}>`,
+        from: `"ĐĨNH LÊ BADMINTON" <${process.env.MAIL_USER}>`,
         to: booking.customerEmail,
-        subject: `❌ [BadmintonHub] Booking ${booking.courtName} ngày ${dateStr} đã bị hủy`,
+        subject: `❌ [ĐĨNH LÊ BADMINTON] Booking ${booking.courtName} ngày ${dateStr} đã bị hủy`,
         html,
       })
       this.logMailResult(`Booking ${booking.id}`, booking.customerEmail, info)
@@ -364,9 +364,9 @@ export class EmailService {
 
     try {
       const info = await this.transporter.sendMail({
-        from: `"BadmintonHub" <${process.env.MAIL_USER}>`,
+        from: `"ĐĨNH LÊ BADMINTON" <${process.env.MAIL_USER}>`,
         to: params.recipients.join(','),
-        subject: `⚠️ [BadmintonHub] Booking ${params.id.slice(0, 8)} đã bị hủy`,
+        subject: `⚠️ [ĐĨNH LÊ BADMINTON] Booking ${params.id.slice(0, 8)} đã bị hủy`,
         html,
       })
       this.logMailResult(`Admin cancellation booking ${params.id}`, params.recipients, info)
@@ -430,7 +430,7 @@ export class EmailService {
             </tr>
           </table>
           <p style="margin:0;color:#9ca3af;font-size:13px;text-align:center;">
-            Nhân viên sẽ liên hệ xác nhận đơn. Cảm ơn bạn đã mua hàng tại BadmintonHub! 🏸
+            Nhân viên sẽ liên hệ xác nhận đơn. Cảm ơn bạn đã mua hàng tại ĐĨNH LÊ BADMINTON! 🏸
           </p>
         </td>
       </tr>
@@ -442,9 +442,9 @@ export class EmailService {
 
     try {
       await this.transporter.sendMail({
-        from: `"BadmintonHub" <${process.env.MAIL_USER}>`,
+        from: `"ĐĨNH LÊ BADMINTON" <${process.env.MAIL_USER}>`,
         to: order.customerEmail,
-        subject: `🛒 [BadmintonHub] Xác nhận đơn hàng #${order.id.substring(0, 8).toUpperCase()}`,
+        subject: `🛒 [ĐĨNH LÊ BADMINTON] Xác nhận đơn hàng #${order.id.substring(0, 8).toUpperCase()}`,
         html,
       })
       this.logger.log(`✅ Order email sent to ${order.customerEmail}`)
@@ -471,7 +471,7 @@ export class EmailService {
       <!-- Header -->
       <tr>
         <td style="background:linear-gradient(135deg,#0a2416 0%,#1a5c32 100%);padding:28px 32px;text-align:center;">
-          <p style="margin:0;color:#86efac;font-size:12px;letter-spacing:2px;text-transform:uppercase;">BadmintonHub</p>
+          <p style="margin:0;color:#fecdd3;font-size:12px;letter-spacing:2px;text-transform:uppercase;">ĐĨNH LÊ BADMINTON</p>
           <h1 style="margin:8px 0 0;color:#ffffff;font-size:24px;">🔐 Đặt lại mật khẩu</h1>
         </td>
       </tr>
@@ -487,7 +487,7 @@ export class EmailService {
           </p>
 
           <!-- OTP Box -->
-          <div style="background:#f0fdf4;border:2px solid #86efac;border-radius:16px;padding:28px;text-align:center;margin:0 0 24px;">
+          <div style="background:#f0fdf4;border:2px solid #fecdd3;border-radius:16px;padding:28px;text-align:center;margin:0 0 24px;">
             <p style="margin:0 0 8px;color:#166534;font-size:13px;letter-spacing:1px;text-transform:uppercase;font-weight:bold;">Mã xác minh OTP</p>
             <p style="margin:0;font-family:monospace;font-size:48px;font-weight:bold;letter-spacing:12px;color:#15803d;">
               ${params.otp}
@@ -506,14 +506,14 @@ export class EmailService {
           </table>
 
           <p style="color:#9ca3af;font-size:13px;text-align:center;margin:0;">
-            Đội ngũ <strong>BadmintonHub</strong> 🏸
+            Đội ngũ <strong>ĐĨNH LÊ BADMINTON</strong> 🏸
           </p>
         </td>
       </tr>
       <!-- Footer -->
       <tr>
         <td style="background:#f9fafb;padding:16px 32px;text-align:center;border-top:1px solid #e5e7eb;">
-          <p style="margin:0;color:#9ca3af;font-size:12px;">© 2025 BadmintonHub · All rights reserved</p>
+          <p style="margin:0;color:#9ca3af;font-size:12px;">© 2025 ĐĨNH LÊ BADMINTON · All rights reserved</p>
         </td>
       </tr>
     </table>
@@ -524,9 +524,9 @@ export class EmailService {
 
     try {
       const info = await this.transporter.sendMail({
-        from:    `"BadmintonHub" <${process.env.MAIL_USER}>`,
+        from:    `"ĐĨNH LÊ BADMINTON" <${process.env.MAIL_USER}>`,
         to:      params.to,
-        subject: `🔐 [BadmintonHub] Mã OTP đặt lại mật khẩu: ${params.otp}`,
+        subject: `🔐 [ĐĨNH LÊ BADMINTON] Mã OTP đặt lại mật khẩu: ${params.otp}`,
         html,
       })
       this.logMailResult('OTP', params.to, info)

@@ -48,6 +48,11 @@ export class PaymentController {
     return this.paymentService.handleSepayIpn(body, headers)
   }
 
+  @Post('sepay/simulate/:invoiceId')
+  simulateSepay(@Param('invoiceId') invoiceId: string, @CurrentUser() user: any) {
+    return this.paymentService.simulateSepayPaid(invoiceId, user)
+  }
+
   @Get(':id')
   getStatus(@Param('id') id: string, @CurrentUser() user: any) {
     return this.paymentService.getPaymentStatus(id, user)

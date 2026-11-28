@@ -24,7 +24,8 @@
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "seed:fixed-test": "ts-node prisma/seed-fixed-schedule.ts",
-    "seed:water": "ts-node prisma/seed-water.ts"
+    "seed:water": "ts-node prisma/seed-water.ts",
+    "seed:branch-employees": "ts-node prisma/seed-branch-employees.ts"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

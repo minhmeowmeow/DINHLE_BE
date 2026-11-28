@@ -17,6 +17,12 @@ export class BranchesController {
     return this.branchesService.findAll();
   }
 
+  @Public()
+  @Get('pickup')
+  findPickupBranches() {
+    return this.branchesService.findPickupBranches();
+  }
+
   // GET /api/branches/:id  (Public)
   @Public()
   @Get(':id')

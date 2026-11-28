@@ -11,6 +11,7 @@ datasource db {
 
 model Branch {
   id               Int              @id @default(autoincrement())
+  code             String?          @unique @db.VarChar(8)
   name             String           @db.VarChar(100)
   address          String           @db.VarChar(255)
   lat              Decimal          @db.Decimal(10, 6)
@@ -25,6 +26,10 @@ model Branch {
   courts           Court[]
   orders           Order[]
   salesOrders      SalesOrder[]
+  trainingClasses  TrainingClass[]
+  employees        User[]
+  students         StudentProfile[]
+  studentSequences StudentCodeSequence[]
   warehouses       Warehouse[]
 
   @@map("branches")
@@ -62,12 +67,14 @@ model User {
   dateOfBirth                 DateTime?                   @map("date_of_birth") @db.Date
   role                        UserRole                    @default(user)
   warehouseId                 Int?                        @map("warehouse_id")
+  branchId                    Int?                        @map("branch_id")
   createdAt                   DateTime                    @default(now()) @map("created_at")
   updatedAt                   DateTime                    @default(now()) @updatedAt @map("updated_at")
   slipsAssigned               AdminWarehouseSlip[]        @relation("SlipAssignedTo")
   slipsCreated                AdminWarehouseSlip[]        @relation("SlipCreatedBy")
   slipsProcessed              AdminWarehouseSlip[]        @relation("SlipProcessedBy")
   bookings                    Booking[]
+  trainingConsultations       TrainingConsultation[]      @relation("ConsultationAccount")
   communityCommentLikes       CommunityCommentLike[]
   communityComments           CommunityComment[]          @relation("CommunityCommentAuthor")
   communityFollowers          CommunityFollow[]           @relation("CommunityFollowing")
@@ -94,6 +101,15 @@ model User {
   transfersApproved           TransferRequest[]           @relation("TransferApprovedBy")
   transfersCreated            TransferRequest[]           @relation("TransferCreatedBy")
   warehouse                   Warehouse?                  @relation(fields: [warehouseId], references: [id])
+  branch                      Branch?                     @relation(fields: [branchId], references: [id])
+  studentProfile              StudentProfile?
+  coachedClasses              TrainingClass[]             @relation("ClassCoach")
+  sessionsTaken               ClassSession[]              @relation("SessionTakenBy")
+  attendancesUpdated          Attendance[]                @relation("AttendanceUpdatedBy")
+  packagePriceChanges         PackagePriceHistory[]       @relation("PackagePriceChangedBy")
+  studentPriceLocks           StudentPriceHistory[]       @relation("StudentPriceLockedBy")
+  leaveRequestsReviewed       StudentLeaveRequest[]       @relation("LeaveReviewedBy")
+  leaveRequestsCancelled      StudentLeaveRequest[]       @relation("LeaveCancelledBy")
 
   @@map("users")
 }
@@ -122,6 +138,8 @@ model Court {
   slots            CourtSlot[]
   branch           Branch                    @relation(fields: [branchId], references: [id])
   reviews          Review[]
+  trainingClasses  TrainingClass[]
+  trainingSessions ClassSession[]
 
   @@map("courts")
 }
@@ -315,25 +333,27 @@ model FixedScheduleAdjustment {
 }
 
 model Invoice {
-  id               String         @id @default(uuid()) @db.Uuid
-  code             String         @unique @db.VarChar(30)
-  bookingId        String?        @map("booking_id") @db.Uuid
-  orderId          String?        @map("order_id") @db.Uuid
-  fixedScheduleId  String?        @map("fixed_schedule_id") @db.Uuid
-  salesOrderId     String?        @map("sales_order_id") @db.Uuid
-  customerName     String         @map("customer_name") @db.VarChar(100)
-  customerPhone    String         @map("customer_phone") @db.VarChar(15)
-  customerEmail    String?        @map("customer_email") @db.VarChar(100)
-  subtotalSnapshot Decimal        @map("subtotal_snapshot") @db.Decimal(12, 0)
-  totalSnapshot    Decimal        @map("total_snapshot") @db.Decimal(12, 0)
-  paymentMethod    String         @map("payment_method") @db.VarChar(30)
-  status           InvoiceStatus  @default(unpaid)
-  createdAt        DateTime       @default(now()) @map("created_at")
-  booking          Booking?       @relation(fields: [bookingId], references: [id])
-  fixedSchedule    FixedSchedule? @relation(fields: [fixedScheduleId], references: [id])
-  order            Order?         @relation(fields: [orderId], references: [id])
-  items            InvoiceItem[]
-  payments         Payment[]
+  id                 String            @id @default(uuid()) @db.Uuid
+  code               String            @unique @db.VarChar(30)
+  bookingId          String?           @map("booking_id") @db.Uuid
+  orderId            String?           @map("order_id") @db.Uuid
+  fixedScheduleId    String?           @map("fixed_schedule_id") @db.Uuid
+  salesOrderId       String?           @map("sales_order_id") @db.Uuid
+  tuitionStatementId String?           @unique @map("tuition_statement_id") @db.Uuid
+  customerName       String            @map("customer_name") @db.VarChar(100)
+  customerPhone      String            @map("customer_phone") @db.VarChar(15)
+  customerEmail      String?           @map("customer_email") @db.VarChar(100)
+  subtotalSnapshot   Decimal           @map("subtotal_snapshot") @db.Decimal(12, 0)
+  totalSnapshot      Decimal           @map("total_snapshot") @db.Decimal(12, 0)
+  paymentMethod      String            @map("payment_method") @db.VarChar(30)
+  status             InvoiceStatus     @default(unpaid)
+  createdAt          DateTime          @default(now()) @map("created_at")
+  booking            Booking?          @relation(fields: [bookingId], references: [id])
+  fixedSchedule      FixedSchedule?    @relation(fields: [fixedScheduleId], references: [id])
+  order              Order?            @relation(fields: [orderId], references: [id])
+  tuitionStatement   TuitionStatement? @relation(fields: [tuitionStatementId], references: [id])
+  items              InvoiceItem[]
+  payments           Payment[]
 
   @@index([bookingId], map: "idx_invoices_booking")
   @@index([fixedScheduleId], map: "idx_invoices_fixed_schedule")
@@ -901,6 +921,8 @@ enum UserRole {
   admin
   employee
   guest
+  coach
+  student
 }
 
 enum Gender {
@@ -1098,4 +1120,386 @@ enum PaymentStatus {
   success
   failed
   refunded
+}
+
+enum PackageAudience {
+  kid
+  adult
+}
+
+enum StudentStatus {
+  active
+  paused
+  left
+}
+
+enum ClassSessionStatus {
+  scheduled
+  completed
+  cancelled
+}
+
+enum AttendanceStatus {
+  present
+  late
+  absent
+  excused
+}
+
+enum TuitionStatus {
+  draft
+  issued
+  paid
+  cancelled
+}
+
+enum TrainingMode {
+  monthly
+  private
+}
+
+enum TrainingGroupType {
+  family
+  friends
+}
+
+enum LeaveRequestStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+model TrainingPackage {
+  id              Int                   @id @default(autoincrement())
+  code            String                @unique @db.VarChar(20)
+  name            String                @db.VarChar(100)
+  audience        PackageAudience
+  description     String?
+  pricePerSession Decimal               @map("price_per_session") @db.Decimal(12, 0)
+  totalSessions   Int?                  @map("total_sessions")
+  isTrial         Boolean               @default(false) @map("is_trial")
+  isActive        Boolean               @default(true) @map("is_active")
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @default(now()) @updatedAt @map("updated_at")
+  priceHistory    PackagePriceHistory[]
+  students        StudentProfile[]
+  classes         TrainingClass[]
+  consultations   TrainingConsultation[]
+  trialLessons    TrainingTrialLesson[]
+  deletedAt       DateTime?             @map("deleted_at")
+
+  @@map("training_packages")
+}
+
+model PackagePriceHistory {
+  id          Int             @id @default(autoincrement())
+  packageId   Int             @map("package_id")
+  oldPrice    Decimal         @map("old_price") @db.Decimal(12, 0)
+  newPrice    Decimal         @map("new_price") @db.Decimal(12, 0)
+  note        String?         @db.VarChar(255)
+  changedById String          @map("changed_by") @db.Uuid
+  changedAt   DateTime        @default(now()) @map("changed_at")
+  package     TrainingPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  changedBy   User            @relation("PackagePriceChangedBy", fields: [changedById], references: [id])
+
+  @@index([packageId, changedAt], map: "idx_pkg_price_history_pkg")
+  @@map("package_price_history")
+}
+
+model StudentProfile {
+  userId                String                @id @map("user_id") @db.Uuid
+  studentCode           String                @unique @map("student_code") @db.VarChar(20)
+  branchId              Int?                  @map("branch_id")
+  groupType             TrainingGroupType?    @map("group_type")
+  trainingMode          TrainingMode          @default(monthly) @map("training_mode")
+  audience              PackageAudience       @default(kid)
+  packageId             Int?                  @map("package_id")
+  lockedPricePerSession Decimal               @map("locked_price_per_session") @db.Decimal(12, 0)
+  priceLockedAt         DateTime              @default(now()) @map("price_locked_at")
+  packageTotalSessions  Int?                  @map("package_total_sessions")
+  priorAttendedSessions Int                   @default(0) @map("prior_attended_sessions")
+  packageStartedAt      DateTime              @default(now()) @map("package_started_at")
+  startDate             DateTime              @default(now()) @map("start_date") @db.Date
+  reservedCredits       Int                   @default(0) @map("reserved_credits")
+  guardianName          String?               @map("guardian_name") @db.VarChar(100)
+  guardianPhone         String?               @map("guardian_phone") @db.VarChar(15)
+  note                  String?
+  status                StudentStatus         @default(active)
+  createdAt             DateTime              @default(now()) @map("created_at")
+  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at")
+  user                  User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch                Branch?               @relation(fields: [branchId], references: [id])
+  package               TrainingPackage?      @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  priceHistory          StudentPriceHistory[]
+  enrollments           ClassEnrollment[]
+  attendances           Attendance[]
+  statements            TuitionStatement[]
+  leaveRequests         StudentLeaveRequest[]
+
+  @@index([packageId], map: "idx_student_profiles_package")
+  @@index([status], map: "idx_student_profiles_status")
+  @@index([branchId])
+  @@map("student_profiles")
+}
+
+model StudentCodeSequence {
+  branchId Int    @map("branch_id")
+  category String @db.VarChar(5)
+  lastNumber Int  @map("last_number")
+  branch Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([branchId, category])
+  @@map("student_code_sequences")
+}
+
+model StudentPriceHistory {
+  id                    Int            @id @default(autoincrement())
+  studentId             String         @map("student_id") @db.Uuid
+  packageId             Int?           @map("package_id")
+  lockedPrice           Decimal        @map("locked_price") @db.Decimal(12, 0)
+  packageTotalSessions  Int?           @map("package_total_sessions")
+  priorAttendedSessions Int            @default(0) @map("prior_attended_sessions")
+  reason                String         @db.VarChar(100)
+  lockedById            String         @map("locked_by") @db.Uuid
+  lockedAt              DateTime       @default(now()) @map("locked_at")
+  student               StudentProfile @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+  lockedBy              User           @relation("StudentPriceLockedBy", fields: [lockedById], references: [id])
+
+  @@index([studentId, lockedAt], map: "idx_student_price_history_student")
+  @@map("student_price_history")
+}
+
+model TrainingClass {
+  id              Int                    @id @default(autoincrement())
+  code            String                 @unique @db.VarChar(20)
+  name            String                 @db.VarChar(100)
+  classType       TrainingMode           @default(monthly) @map("class_type")
+  groupType       TrainingGroupType?     @map("group_type")
+  audience        PackageAudience        @default(kid)
+  pricePerSession Decimal                @default(150000) @map("price_per_session") @db.Decimal(12, 0)
+  extraSessionFee Decimal                @default(150000) @map("extra_session_fee") @db.Decimal(12, 0)
+  packageId       Int?                   @map("package_id")
+  coachId         String                 @map("coach_id") @db.Uuid
+  branchId        Int                    @map("branch_id")
+  courtId         Int?                   @map("court_id")
+  weekdays        Json
+  timeStart       String                 @map("time_start") @db.VarChar(5)
+  timeEnd         String                 @map("time_end") @db.VarChar(5)
+  capacity        Int                    @default(12)
+  isActive        Boolean                @default(true) @map("is_active")
+  createdAt       DateTime               @default(now()) @map("created_at")
+  updatedAt       DateTime               @default(now()) @updatedAt @map("updated_at")
+  package         TrainingPackage?       @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  coach           User                   @relation("ClassCoach", fields: [coachId], references: [id])
+  branch          Branch                 @relation(fields: [branchId], references: [id])
+  court           Court?                 @relation(fields: [courtId], references: [id])
+  enrollments     ClassEnrollment[]
+  sessions        ClassSession[]
+  consultations   TrainingConsultation[]
+  leaveRequests   StudentLeaveRequest[]
+
+  @@index([coachId], map: "idx_training_classes_coach")
+  @@index([packageId], map: "idx_training_classes_package")
+  @@map("training_classes")
+}
+
+enum TrainingConsultationStatus {
+  new
+  contacted
+  enrolled
+  closed
+}
+
+model TrainingConsultation {
+  id           String                     @id @db.Uuid
+  isTrial      Boolean                    @default(false) @map("is_trial")
+  accountId    String?                    @map("account_id") @db.Uuid
+  accountUsername String?                 @map("account_username") @db.VarChar(50)
+  studentName  String?                    @map("student_name") @db.VarChar(120)
+  studentDateOfBirth DateTime?            @map("student_date_of_birth") @db.Date
+  contactRelationship String?             @map("contact_relationship") @db.VarChar(20)
+  source       String                     @default("website") @db.VarChar(30)
+  fullName     String                     @map("full_name") @db.VarChar(120)
+  phone        String                     @db.VarChar(20)
+  email        String?                    @db.VarChar(254)
+  packageId    Int?                       @map("package_id")
+  classId      Int?                       @map("class_id")
+  packageName  String?                    @map("package_name") @db.VarChar(100)
+  className    String?                    @map("class_name") @db.VarChar(100)
+  trialLessonId Int?                      @map("trial_lesson_id")
+  trialTitle    String?                   @map("trial_title") @db.VarChar(150)
+  trialStartsAt DateTime?                 @map("trial_starts_at") @db.Timestamptz(3)
+  message      String?
+  status       TrainingConsultationStatus @default(new)
+  internalNote String?                    @map("internal_note")
+  consentedAt  DateTime                   @default(now()) @map("consented_at")
+  createdAt    DateTime                   @default(now()) @map("created_at")
+  updatedAt    DateTime                   @default(now()) @updatedAt @map("updated_at")
+  package      TrainingPackage?           @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  class        TrainingClass?             @relation(fields: [classId], references: [id], onDelete: SetNull)
+  trialLesson  TrainingTrialLesson?        @relation(fields: [trialLessonId], references: [id], onDelete: SetNull)
+  account      User?                      @relation("ConsultationAccount", fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt], map: "idx_training_consultations_status_created")
+  @@index([isTrial, status, createdAt], map: "idx_training_consultations_trial_status")
+  @@index([accountId], map: "idx_training_consultations_account")
+  @@map("training_consultations")
+}
+
+model TrainingTrialLesson {
+  id            Int                    @id @default(autoincrement())
+  packageId     Int?                   @map("package_id")
+  audience      PackageAudience        @default(kid)
+  title         String                 @db.VarChar(150)
+  startsAt      DateTime               @map("starts_at") @db.Timestamptz(3)
+  endsAt        DateTime               @map("ends_at") @db.Timestamptz(3)
+  location      String                 @db.VarChar(255)
+  coachName     String?                @map("coach_name") @db.VarChar(100)
+  capacity      Int                    @default(12)
+  fee           Decimal                @default(0) @db.Decimal(12, 0)
+  description   String?
+  isPublished   Boolean                @default(true) @map("is_published")
+  deletedAt     DateTime?              @map("deleted_at")
+  createdAt     DateTime               @default(now()) @map("created_at")
+  updatedAt     DateTime               @default(now()) @updatedAt @map("updated_at")
+  package       TrainingPackage?       @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  consultations TrainingConsultation[]
+
+  @@index([isPublished, startsAt], map: "idx_trial_lessons_published_start")
+  @@map("training_trial_lessons")
+}
+
+model ClassEnrollment {
+  classId            Int            @map("class_id")
+  studentId          String         @map("student_id") @db.Uuid
+  registeredWeekdays Json?          @map("registered_weekdays")
+  startDate          DateTime       @default(now()) @map("start_date") @db.Date
+  isActive           Boolean        @default(true) @map("is_active")
+  joinedAt           DateTime       @default(now()) @map("joined_at")
+  leftAt             DateTime?      @map("left_at")
+  class              TrainingClass  @relation(fields: [classId], references: [id], onDelete: Cascade)
+  student            StudentProfile @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+
+  @@id([classId, studentId])
+  @@index([studentId], map: "idx_class_enrollments_student")
+  @@map("class_enrollments")
+}
+
+model ClassSession {
+  id                 String             @id @default(uuid()) @db.Uuid
+  classId            Int                @map("class_id")
+  courtId            Int?               @map("court_id")
+  sessionDate        DateTime           @map("session_date") @db.Date
+  timeStart          String             @map("time_start") @db.VarChar(5)
+  timeEnd            String             @map("time_end") @db.VarChar(5)
+  status             ClassSessionStatus @default(scheduled)
+  scheduledHeadcount Int                @default(0) @map("scheduled_headcount")
+  approvedLeaveCount Int                @default(0) @map("approved_leave_count")
+  effectiveHeadcount Int                @default(0) @map("effective_headcount")
+  note               String?
+  takenById          String?            @map("taken_by") @db.Uuid
+  takenAt            DateTime?          @map("taken_at")
+  finalizedAt        DateTime?          @map("finalized_at")
+  createdAt          DateTime           @default(now()) @map("created_at")
+  class              TrainingClass      @relation(fields: [classId], references: [id], onDelete: Cascade)
+  court              Court?             @relation(fields: [courtId], references: [id])
+  takenBy            User?              @relation("SessionTakenBy", fields: [takenById], references: [id])
+  attendances        Attendance[]
+
+  @@unique([classId, sessionDate, timeStart])
+  @@index([sessionDate], map: "idx_class_sessions_date")
+  @@map("class_sessions")
+}
+
+model StudentLeaveRequest {
+  id            String             @id @default(uuid()) @db.Uuid
+  studentId     String             @map("student_id") @db.Uuid
+  classId       Int                @map("class_id")
+  leaveDate     DateTime           @map("leave_date") @db.Date
+  reason        String
+  preference    String             @default("makeup") @db.VarChar(20)
+  status        LeaveRequestStatus @default(pending)
+  reviewedById  String?            @map("reviewed_by") @db.Uuid
+  reviewedAt    DateTime?          @map("reviewed_at")
+  reviewNote    String?
+  cancelledById String?            @map("cancelled_by") @db.Uuid
+  cancelledAt   DateTime?          @map("cancelled_at")
+  cancelNote    String?
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+  student       StudentProfile     @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+  class         TrainingClass      @relation(fields: [classId], references: [id], onDelete: Cascade)
+  reviewedBy    User?              @relation("LeaveReviewedBy", fields: [reviewedById], references: [id])
+  cancelledBy   User?              @relation("LeaveCancelledBy", fields: [cancelledById], references: [id])
+
+  @@index([classId, leaveDate], map: "idx_leave_requests_class_date")
+  @@index([studentId, status], map: "idx_leave_requests_student_status")
+  @@index([status, createdAt], map: "idx_leave_requests_status_created")
+  @@map("student_leave_requests")
+}
+
+model Attendance {
+  id                String            @id @default(uuid()) @db.Uuid
+  sessionId         String            @map("session_id") @db.Uuid
+  studentId         String            @map("student_id") @db.Uuid
+  status            AttendanceStatus
+  isMakeup          Boolean           @default(false) @map("is_makeup")
+  makeupForId       String?           @unique @map("makeup_for_id") @db.Uuid
+  needsMakeup       Boolean           @default(false) @map("needs_makeup")
+  isReserved        Boolean           @default(false) @map("is_reserved")
+  isExtra           Boolean           @default(false) @map("is_extra")
+  extraFeePaid      Boolean           @default(false) @map("extra_fee_paid")
+  chargeable        Boolean           @default(true)
+  unitPriceSnapshot Decimal           @map("unit_price_snapshot") @db.Decimal(12, 0)
+  amount            Decimal           @db.Decimal(12, 0)
+  note              String?
+  statementId       String?           @map("statement_id") @db.Uuid
+  updatedById       String            @map("updated_by") @db.Uuid
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at")
+  session           ClassSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student           StudentProfile    @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+  makeupFor         Attendance?       @relation("MakeupAttendance", fields: [makeupForId], references: [id])
+  madeUpBy          Attendance?       @relation("MakeupAttendance")
+  statement         TuitionStatement? @relation(fields: [statementId], references: [id], onDelete: SetNull)
+  updatedBy         User              @relation("AttendanceUpdatedBy", fields: [updatedById], references: [id])
+
+  @@unique([sessionId, studentId])
+  @@index([studentId, status], map: "idx_training_attendances_student")
+  @@index([statementId], map: "idx_training_attendances_statement")
+  @@map("training_attendances")
+}
+
+model TuitionStatement {
+  id                    String         @id @default(uuid()) @db.Uuid
+  code                  String         @unique @db.VarChar(30)
+  studentId             String         @map("student_id") @db.Uuid
+  periodMonth           String         @map("period_month") @db.VarChar(7)
+  billingType           TrainingMode   @default(monthly) @map("billing_type")
+  scheduledSessions     Int            @default(0) @map("scheduled_sessions")
+  scheduledDates        Json?          @map("scheduled_dates")
+  attendedCount         Int            @default(0) @map("attended_count")
+  makeupCount           Int            @default(0) @map("makeup_count")
+  absentCount           Int            @default(0) @map("absent_count")
+  extraSessionsCount    Int            @default(0) @map("extra_sessions_count")
+  extraSessionsAmount   Decimal        @default(0) @map("extra_sessions_amount") @db.Decimal(12, 0)
+  reservedDeductedCount Int            @default(0) @map("reserved_deducted_count")
+  baseTuitionAmount     Decimal        @default(0) @map("base_tuition_amount") @db.Decimal(12, 0)
+  unitPriceSnapshot     Decimal        @map("unit_price_snapshot") @db.Decimal(12, 0)
+  totalAmount           Decimal        @map("total_amount") @db.Decimal(12, 0)
+  status                TuitionStatus  @default(issued)
+  paymentMethod         String?        @map("payment_method") @db.VarChar(30)
+  note                  String?
+  issuedAt              DateTime       @default(now()) @map("issued_at")
+  paidAt                DateTime?      @map("paid_at")
+  createdAt             DateTime       @default(now()) @map("created_at")
+  updatedAt             DateTime       @default(now()) @updatedAt @map("updated_at")
+  student               StudentProfile @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+  attendances           Attendance[]
+  invoice               Invoice?
+
+  @@unique([studentId, periodMonth])
+  @@index([periodMonth, status], map: "idx_tuition_statements_period")
+  @@map("tuition_statements")
 }

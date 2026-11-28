@@ -16,7 +16,7 @@ import {
   UpdateFixedScheduleAdjustmentLimitDto,
   CheckSlotDto,
 } from './dto/booking.dto';
-import { Public, Roles, CurrentUser } from '../auth/decorators/index';
+import { AllowBranchEmployee, Public, Roles, CurrentUser } from '../auth/decorators/index';
 import { fallbackDocumentCode } from './booking.helpers';
 
 // ─── Booking mapper ─────────────────────────────────────────────
@@ -84,8 +84,13 @@ function extractBooking(result: any): any {
 // ─── Controller ─────────────────────────────────────────────────
 
 @Controller('bookings')
+@AllowBranchEmployee()
 export class BookingsController {
   constructor(private readonly bookingsService: BookingsService) {}
+
+  private branchFilter(user: any, requested?: string) {
+    return (user?.role === 'employee' && user.branchId) || (requested ? Number(requested) : undefined)
+  }
 
   // ─────────────────────────────────────────────────────
   // POST /api/bookings/release-expired
@@ -123,10 +128,11 @@ export class BookingsController {
 
   @Throttle({ default: { ttl: 60000, limit: 5 } })  // 5 req / 60s
   @Post('fixed/confirm')
-  confirmFixed(
+  async confirmFixed(
     @Body() dto: FixedScheduleConfirmDto,
     @CurrentUser() user: any,
   ) {
+    await this.bookingsService.assertEmployeeCourt(user, dto.courtId)
     return this.bookingsService.confirmFixedSchedule(dto, user.id)
   }
 
@@ -199,11 +205,21 @@ export class BookingsController {
   // ─────────────────────────────────────────────────────
   @Roles('admin', 'employee')
   @Get('today')
-  async getToday(@Query('branchId') branchId?: string) {
+  async getToday(@Query('branchId') branchId?: string, @CurrentUser() user?: any) {
     const bookings = await this.bookingsService.getTodayBookings(
-      branchId ? +branchId : undefined,
+      this.branchFilter(user, branchId),
     )
     return { success: true, data: bookings.map(mapBooking) }
+  }
+
+  @Roles('admin', 'employee')
+  @Get('training-slots')
+  getTrainingSlots(
+    @Query('branchId') branchId: string,
+    @Query('date') date: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.bookingsService.getTrainingSlots(this.branchFilter(user, branchId) ?? 0, date)
   }
 
   // ─────────────────────────────────────────────────────
@@ -236,9 +252,10 @@ export class BookingsController {
     @Query('date')     date?: string,
     @Query('status')   status?: string,
     @Query('phone')    phone?: string,
+    @CurrentUser() user?: any,
   ) {
     const bookings = await this.bookingsService.findAll({
-      branchId: branchId ? +branchId : undefined,
+      branchId: this.branchFilter(user, branchId),
       courtId:  courtId  ? +courtId  : undefined,
       date,
       status,
@@ -252,9 +269,9 @@ export class BookingsController {
   // ─────────────────────────────────────────────────────
   @Roles('admin', 'employee')
   @Get('fixed/all')
-  getAllFixedSchedules(@Query('branchId') branchId?: string) {
+  getAllFixedSchedules(@Query('branchId') branchId?: string, @CurrentUser() user?: any) {
     return this.bookingsService.findAllFixedSchedules(
-      branchId ? Number(branchId) : undefined,
+      this.branchFilter(user, branchId),
     )
   }
 
@@ -280,7 +297,8 @@ export class BookingsController {
   // ─────────────────────────────────────────────────────
   @Roles('admin', 'employee')
   @Patch(':id/confirm')
-  async confirm(@Param('id') id: string) {
+  async confirm(@Param('id') id: string, @CurrentUser() user?: any) {
+    await this.bookingsService.assertEmployeeBooking(user, id)
     const result = await this.bookingsService.confirm(id)
     return { success: true, data: mapBooking(extractBooking(result)) }
   }
@@ -304,7 +322,8 @@ export class BookingsController {
   // ─────────────────────────────────────────────────────
   @Roles('admin', 'employee')
   @Patch(':id/confirm-payment')
-  async confirmPayment(@Param('id') id: string) {
+  async confirmPayment(@Param('id') id: string, @CurrentUser() user?: any) {
+    await this.bookingsService.assertEmployeeBooking(user, id)
     const result = await this.bookingsService.confirm(id);
     return { success: true, data: mapBooking(extractBooking(result)), message: 'Xác nhận thanh toán thành công' };
   }
@@ -317,7 +336,9 @@ export class BookingsController {
   async updateServices(
     @Param('id') id: string,
     @Body() dto: UpdateServicesDto,
+    @CurrentUser() user?: any,
   ) {
+    await this.bookingsService.assertEmployeeBooking(user, id)
     const booking = await this.bookingsService.updateServices(id, dto);
     return {
       success: true,
@@ -348,7 +369,9 @@ export class BookingsController {
   async confirmFixedSchedulePayment(
     @Param('scheduleId') scheduleId: string,
     @Body() body: { paymentMethod?: string },
+    @CurrentUser() user?: any,
   ) {
+    await this.bookingsService.assertEmployeeSchedule(user, scheduleId)
     const result = await this.bookingsService.confirmFixedSchedulePayment(
       scheduleId,
       body?.paymentMethod,
@@ -399,14 +422,16 @@ export class BookingsController {
 
   @Roles('admin', 'employee')
   @Delete('fixed/:scheduleId')
-  async deleteFixedScheduleTrash(@Param('scheduleId') scheduleId: string) {
+  async deleteFixedScheduleTrash(@Param('scheduleId') scheduleId: string, @CurrentUser() user?: any) {
+    await this.bookingsService.assertEmployeeSchedule(user, scheduleId)
     const result = await this.bookingsService.deleteFixedScheduleTrash(scheduleId)
     return { success: true, data: result, message: result.message }
   }
 
   @Roles('admin', 'employee')
   @Patch('fixed/:scheduleId/delete-trash')
-  async deleteFixedScheduleTrashAction(@Param('scheduleId') scheduleId: string) {
+  async deleteFixedScheduleTrashAction(@Param('scheduleId') scheduleId: string, @CurrentUser() user?: any) {
+    await this.bookingsService.assertEmployeeSchedule(user, scheduleId)
     const result = await this.bookingsService.deleteFixedScheduleTrash(scheduleId)
     return { success: true, data: result, message: result.message }
   }
@@ -416,7 +441,8 @@ export class BookingsController {
   // ─────────────────────────────────────────────────────
   @Roles('admin', 'employee')
   @Delete(':id')
-  async deleteBooking(@Param('id') id: string) {
+  async deleteBooking(@Param('id') id: string, @CurrentUser() user?: any) {
+    await this.bookingsService.assertEmployeeBooking(user, id)
     const result = await this.bookingsService.deleteBooking(id)
     return { success: true, message: result.message }
   }
