@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseIntPipe,
   Patch,
@@ -28,6 +29,7 @@ import {
   ReviewLeaveRequestDto,
   SaveSessionAttendanceDto,
   StudentCheckoutSepayDto,
+  TrainingSchedulePreviewDto,
   UpdateCoachDto,
   UpdateEnrollmentDto,
   UpdatePackageDto,
@@ -232,6 +234,13 @@ export class TrainingController {
   @Roles('admin')
   createClass(@Body() dto: CreateTrainingClassDto) {
     return this.trainingService.createClass(dto)
+  }
+
+  @Post('classes/schedule-preview')
+  @HttpCode(200)
+  @Roles('admin')
+  previewClassSchedule(@Body() dto: TrainingSchedulePreviewDto) {
+    return this.trainingService.previewClassSchedule(dto)
   }
 
   @Patch('classes/:id')

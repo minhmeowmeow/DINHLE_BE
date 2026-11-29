@@ -11,7 +11,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { FixedScheduleCycle } from './dto/booking.dto';
 import { getBusinessNowParts } from '../common/business-time';
-import { getCourtTrainingRanges, trainingConflicts } from './court-training-schedule';
+import { getCourtReservations, getCourtTrainingRanges, overlaps, trainingConflicts, trainingOverlapsHour } from './court-training-schedule';
 
 export { BUSINESS_TIME_ZONE, getBusinessNowParts } from '../common/business-time';
 
@@ -672,8 +672,9 @@ export async function checkSlotConflict(
   date: Date,
   hours: string[],
   requestedRange?: { timeStart: string; timeEnd: string },
+  excludedBookingId?: string,
 ): Promise<ConflictSlot[]> {
-  const [reserved, training] = await Promise.all([
+  const [reserved, training, reservations] = await Promise.all([
     client.courtSlot.findMany({
       where: {
         courtId,
@@ -682,14 +683,23 @@ export async function checkSlotConflict(
         status: { in: ['booked', 'hold'] },
         OR: [
           { bookingId: null },
-          { booking: { is: { status: { not: 'cancelled' } } } },
+          { booking: { is: { id: excludedBookingId ? { not: excludedBookingId } : undefined, status: { not: 'cancelled' } } } },
         ],
       },
       select: { time: true, status: true, bookedBy: true },
     }),
     getCourtTrainingRanges(client, date, { courtId }),
+    getCourtReservations(client, courtId, date, excludedBookingId),
   ]);
-  return [...reserved, ...trainingConflicts(training, hours, requestedRange)];
+  const reservedTimes = new Set(reserved.map((slot) => slot.time));
+  const exactConflicts = reservations.flatMap((entry) => {
+    if (requestedRange && !overlaps(entry, requestedRange)) return [];
+    const times = hours.filter((time) => trainingOverlapsHour(entry, time));
+    if (times.some((time) => reservedTimes.has(time))) return [];
+    if (times.length === 0 && !requestedRange) return [];
+    return [{ time: times[0] ?? entry.timeStart, status: entry.kind === 'hold' ? 'hold' : 'booked', bookedBy: entry.label }];
+  });
+  return [...reserved, ...exactConflicts, ...trainingConflicts(training, hours, requestedRange)];
 }
 
 export const HOLD_EXPIRES_MINUTES = 5;

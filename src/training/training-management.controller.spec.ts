@@ -13,9 +13,9 @@ import { ConsultationService } from './consultation.service'
 describe('Training management permissions', () => {
   let app: INestApplication
   const trial = { list: jest.fn(() => []), create: jest.fn(() => ({ id: 1 })), update: jest.fn(() => ({ id: 1 })), remove: jest.fn(() => ({ success: true })) }
-  const course = { createPackage: jest.fn(() => ({ id: 1 })), updatePackage: jest.fn(() => ({ id: 1 })), deletePackage: jest.fn(() => ({ success: true })) }
+  const course = { createPackage: jest.fn(() => ({ id: 1 })), updatePackage: jest.fn(() => ({ id: 1 })), deletePackage: jest.fn(() => ({ success: true })), previewClassSchedule: jest.fn(() => ({ entries: [], conflicts: [], conflictCount: 0 })) }
   const consultation = { create: jest.fn(() => ({ receiptId: 'a9757e60-38d1-490f-9380-fb945cff82df' })), list: jest.fn(() => []), update: jest.fn() }
-  const payload = { packageId: 1, title: 'Trial A', startsAt: '2099-12-01T10:00:00Z', endsAt: '2099-12-01T11:00:00Z', location: 'Test court', capacity: 12, fee: 0 }
+  const payload = { packageId: 1, title: 'Trial A', startsAt: '2099-12-01T10:00:00Z', endsAt: '2099-12-01T11:00:00Z', location: 'Test court', courtId: 2, capacity: 12, fee: 0 }
   beforeAll(async () => {
     const module = await Test.createTestingModule({ controllers: [TrialLessonController, TrainingController, ConsultationController], providers: [{ provide: TrialLessonService, useValue: trial }, { provide: TrainingService, useValue: course }, { provide: ConsultationService, useValue: consultation }] }).compile()
     app = module.createNestApplication({ logger: false })
@@ -56,6 +56,15 @@ describe('Training management permissions', () => {
   it('lets admins configure trial package classification', async () => {
     await request(app.getHttpServer()).post('/training/packages').set('x-test-role', 'admin').send({ code: 'TRIAL', name: 'Trial package', audience: 'kid', pricePerSession: 0, totalSessions: 1, isTrial: true }).expect(201)
     expect(course.createPackage).toHaveBeenCalledWith(expect.objectContaining({ isTrial: true, totalSessions: 1 }), 'test-admin')
+  })
+
+  it('limits timetable previews to admins and validates date-only inputs', async () => {
+    const schedule = { branchId: 1, courtId: 2, weekdays: [2], timeStart: '17:30', timeEnd: '18:30', weekStart: '2099-12-01' }
+    const preview = () => request(app.getHttpServer()).post('/training/classes/schedule-preview')
+    await preview().set('x-test-role', 'coach').send(schedule).expect(403)
+    await preview().set('x-test-role', 'admin').send({ ...schedule, weekStart: '2099-02-30' }).expect(400)
+    await preview().set('x-test-role', 'admin').send(schedule).expect(200)
+    expect(course.previewClassSchedule).toHaveBeenCalledTimes(1)
   })
 
   it('takes consultation account association from the request identity', async () => {

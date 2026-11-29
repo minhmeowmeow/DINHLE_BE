@@ -106,6 +106,7 @@ model User {
   branch                      Branch?                     @relation(fields: [branchId], references: [id])
   studentProfile              StudentProfile?
   coachedClasses              TrainingClass[]             @relation("ClassCoach")
+  coachedTrialLessons         TrainingTrialLesson[]       @relation("TrialLessonCoach")
   sessionsTaken               ClassSession[]              @relation("SessionTakenBy")
   attendancesUpdated          Attendance[]                @relation("AttendanceUpdatedBy")
   packagePriceChanges         PackagePriceHistory[]       @relation("PackagePriceChangedBy")
@@ -143,6 +144,7 @@ model Court {
   reviews          Review[]
   trainingClasses  TrainingClass[]
   trainingSessions ClassSession[]
+  trainingTrials   TrainingTrialLesson[]
 
   @@map("courts")
 }
@@ -310,6 +312,7 @@ model FixedScheduleOccurrence {
   fixedSchedule        FixedSchedule             @relation(fields: [fixedScheduleId], references: [id], onDelete: Cascade)
   adjustments          FixedScheduleAdjustment[]
 
+  @@index([courtId, occurrenceDate], map: "idx_fixed_occurrences_court_date")
   @@map("fixed_schedule_occurrences")
 }
 
@@ -1359,6 +1362,8 @@ model TrainingTrialLesson {
   endsAt        DateTime               @map("ends_at") @db.Timestamptz(3)
   location      String                 @db.VarChar(255)
   coachName     String?                @map("coach_name") @db.VarChar(100)
+  courtId       Int?                   @map("court_id")
+  coachId       String?                @map("coach_id") @db.Uuid
   capacity      Int                    @default(12)
   fee           Decimal                @default(0) @db.Decimal(12, 0)
   description   String?
@@ -1367,9 +1372,12 @@ model TrainingTrialLesson {
   createdAt     DateTime               @default(now()) @map("created_at")
   updatedAt     DateTime               @default(now()) @updatedAt @map("updated_at")
   package       TrainingPackage?       @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  court         Court?                 @relation(fields: [courtId], references: [id], onDelete: SetNull)
+  coach         User?                  @relation("TrialLessonCoach", fields: [coachId], references: [id], onDelete: SetNull)
   consultations TrainingConsultation[]
 
   @@index([isPublished, startsAt], map: "idx_trial_lessons_published_start")
+  @@index([courtId, startsAt], map: "idx_trial_lessons_court_start")
   @@map("training_trial_lessons")
 }
 

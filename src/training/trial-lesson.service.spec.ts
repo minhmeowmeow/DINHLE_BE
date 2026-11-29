@@ -9,20 +9,29 @@ import { CreateTrialLessonDto, UpdateTrialLessonDto } from './dto/trial-lesson.d
 describe('Trial lesson management', () => {
   let prisma: any
   let service: TrialLessonService
-  const startsAt = new Date(Date.now() + 86400000).toISOString()
-  const endsAt = new Date(Date.now() + 90000000).toISOString()
-  const input = { packageId: 1, title: 'Trial lesson', startsAt, endsAt, location: 'Test court', fee: 0, capacity: 12, isPublished: true }
+  const nextDay = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10)
+  const startsAt = `${nextDay}T10:00:00.000Z`
+  const endsAt = `${nextDay}T11:00:00.000Z`
+  const input = { packageId: 1, title: 'Trial lesson', startsAt, endsAt, location: 'Test court', courtId: 2, fee: 0, capacity: 12, isPublished: true }
   const existing = { id: 3, ...input, startsAt: new Date(startsAt), endsAt: new Date(endsAt) }
   beforeEach(() => {
     prisma = {
       trainingPackage: { findFirst: jest.fn().mockResolvedValue({ id: 1 }), findUnique: jest.fn().mockResolvedValue({ id: 1 }), update: jest.fn() },
       trainingTrialLesson: {
-        findFirst: jest.fn().mockResolvedValue(existing), findMany: jest.fn().mockResolvedValue([existing]),
+        findFirst: jest.fn().mockResolvedValue(existing), findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(async ({ data }) => ({ id: 3, ...data })),
         update: jest.fn(async ({ data }) => ({ ...existing, ...data })), delete: jest.fn(),
       },
       studentProfile: { update: jest.fn(), updateMany: jest.fn() },
       trainingConsultation: { deleteMany: jest.fn() },
+      court: { findFirst: jest.fn().mockResolvedValue({ id: 2 }) },
+      courtSlot: { findMany: jest.fn().mockResolvedValue([]) },
+      booking: { findMany: jest.fn().mockResolvedValue([]) },
+      fixedScheduleOccurrence: { findMany: jest.fn().mockResolvedValue([]) },
+      trainingClass: { findMany: jest.fn().mockResolvedValue([]) },
+      classSession: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((write) => write(prisma)),
+      $queryRaw: jest.fn(),
     }
     service = new TrialLessonService(prisma)
   })
@@ -37,6 +46,15 @@ describe('Trial lesson management', () => {
   it('rejects a trial before the current time', async () => {
     await expect(service.create({ ...input, startsAt: '2020-01-01T00:00:00Z', endsAt: '2020-01-01T01:00:00Z' })).rejects.toBeInstanceOf(BadRequestException)
     expect(prisma.trainingTrialLesson.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a published trial on a reserved court but allows a draft', async () => {
+    prisma.booking.findMany.mockResolvedValue([{
+      bookingDate: new Date(nextDay), timeStart: '17:30', timeEnd: '18:30', status: 'confirmed',
+    }])
+    await expect(service.create(input)).rejects.toThrow('Đặt sân lẻ')
+    expect(prisma.trainingTrialLesson.create).not.toHaveBeenCalled()
+    await expect(service.create({ ...input, isPublished: false })).resolves.toMatchObject({ isPublished: false })
   })
 
   it.each([startsAt, '2020-01-01T00:00:00Z'])('rejects an end time before or equal to the start (%s)', async end => {

@@ -7,6 +7,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -46,6 +47,15 @@ export class CreateTrialLessonDto {
   @MinLength(2)
   @MaxLength(255)
   location: string
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  courtId: number
+
+  @IsOptional()
+  @IsUUID()
+  coachId?: string | null
 
   @IsOptional()
   @Transform(trim)

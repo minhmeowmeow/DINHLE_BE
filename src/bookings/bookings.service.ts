@@ -2003,7 +2003,6 @@ export class BookingsService implements OnModuleInit {
 
       const booking = await tx.booking.findUnique({
         where: { fixedOccurrenceId: occurrence.id },
-        include: { slots: true },
       });
       if (!booking) throw new NotFoundException('Không tìm thấy booking của buổi này');
 
@@ -2041,22 +2040,13 @@ export class BookingsService implements OnModuleInit {
 
         const conflicts = await checkSlotConflict(tx, newCourtId, newDate, hours, {
           timeStart: newTimeStart, timeEnd: newTimeEnd,
-        });
+        }, booking.id);
         if (conflicts.some((slot) => slot.status === 'training')) {
           throw new ConflictException('Khung giờ mới trùng lịch học trên sân');
         }
-        const conflictsExcludingCurrent = conflicts.filter(
-          (slot) =>
-            !booking.slots.some(
-              (current) =>
-                current.courtId === newCourtId &&
-                formatDate(current.slotDate) === formatDate(newDate) &&
-                current.time === slot.time,
-            ),
-        );
-        if (conflictsExcludingCurrent.length > 0) {
+        if (conflicts.length > 0) {
           throw new ConflictException(
-            `Khung giờ mới bị trùng: ${conflictsExcludingCurrent.map((c) => c.time).join(', ')}`,
+            `Khung giờ mới bị trùng: ${conflicts.map((c) => c.time).join(', ')}`,
           );
         }
 

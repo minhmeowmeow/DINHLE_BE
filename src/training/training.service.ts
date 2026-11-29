@@ -8,7 +8,7 @@ import {
 import { Prisma, TrainingGroupType, TrainingMode, PackageAudience } from '@prisma/client'
 import * as bcrypt from 'bcrypt'
 import { randomBytes } from 'node:crypto'
-import { assertTrainingCourtAvailable, assertTrainingTime, lockCourts } from '../bookings/court-training-schedule'
+import { assertTrainingScheduleAvailable, assertTrainingTime, getTrainingSchedulePreview, lockTrainingResources } from '../bookings/court-training-schedule'
 import { getBusinessNowParts } from '../common/business-time'
 import { PrismaService } from '../prisma/prisma.service'
 import {
@@ -26,6 +26,7 @@ import {
   PRIVATE_PACKAGE_QUOTAS,
   ReviewLeaveRequestDto,
   SaveSessionAttendanceDto,
+  TrainingSchedulePreviewDto,
   UpdateCoachDto,
   UpdateEnrollmentDto,
   UpdatePackageDto,
@@ -1903,6 +1904,17 @@ export class TrainingService {
     }
   }
 
+  async previewClassSchedule(dto: TrainingSchedulePreviewDto) {
+    const { branchId, courtId, coachId, classId, trialLessonId } = dto
+    await this.requireClassCourt(this.prisma, branchId, courtId)
+    const hours = { timeStart: dto.timeStart, timeEnd: dto.timeEnd }
+    const range = dto.date
+      ? { ...hours, date: this.parseDateOnly(dto.date) }
+      : { ...hours, weekdays: this.normalizeWeekdays(dto.weekdays) }
+    assertTrainingTime(range)
+    return getTrainingSchedulePreview(this.prisma, { courtId, coachId, classId, trialLessonId }, range, this.parseDateOnly(dto.weekStart))
+  }
+
   async createClass(dto: CreateTrainingClassDto) {
     const coach = await this.prisma.user.findUnique({ where: { id: dto.coachId } })
     if (!coach || coach.role !== 'coach') {
@@ -1925,9 +1937,10 @@ export class TrainingService {
 
     const created = await this.prisma.$transaction(async (tx) => {
       await this.requireClassCourt(tx, dto.branchId, dto.courtId)
-      if (dto.courtId && dto.isActive !== false) {
-        await lockCourts(tx, [dto.courtId])
-        await assertTrainingCourtAvailable(tx, dto.courtId, range)
+      if (dto.isActive !== false) {
+        const scope = { courtId: dto.courtId, coachId: dto.coachId }
+        await lockTrainingResources(tx, scope)
+        await assertTrainingScheduleAvailable(tx, scope, range)
       }
 
       let code = dto.code?.trim().toUpperCase()
@@ -2017,15 +2030,17 @@ export class TrainingService {
       }
       const timeStart = dto.timeStart ?? existing.timeStart
       const timeEnd = dto.timeEnd ?? existing.timeEnd
+      const coachId = dto.coachId ?? existing.coachId
       const isActive = dto.isActive ?? existing.isActive
-      const scheduleChanged = courtId !== existing.courtId || timeStart !== existing.timeStart ||
+      const scheduleChanged = courtId !== existing.courtId || coachId !== existing.coachId || timeStart !== existing.timeStart ||
         timeEnd !== existing.timeEnd || weekdays.join() !== currentWeekdays.join()
       if (scheduleChanged || (!existing.isActive && isActive)) {
         const range = { timeStart, timeEnd, weekdays }
         assertTrainingTime(range)
-        if (courtId && isActive) {
-          await lockCourts(tx, [courtId])
-          await assertTrainingCourtAvailable(tx, courtId, range, classId)
+        if (isActive) {
+          const scope = { courtId, coachId, classId }
+          await lockTrainingResources(tx, scope)
+          await assertTrainingScheduleAvailable(tx, scope, range)
         }
       }
 
@@ -2350,37 +2365,40 @@ export class TrainingService {
 
     let session = await this.prisma.classSession.findUnique({ where: uniqueWhere })
     if (!session) {
-      const courtId = dto.courtId ?? cls.courtId ?? null
-      const range = { timeStart, timeEnd, date: sessionDate }
-      assertTrainingTime(range)
-      try {
-        session = await this.prisma.$transaction(async (tx) => {
-          if (courtId && !gate.hasEndedTime) {
-            await lockCourts(tx, [courtId])
-            const alreadyOpen = await tx.classSession.findUnique({ where: uniqueWhere })
-            if (alreadyOpen) return alreadyOpen
-            if (dto.courtId) await this.requireClassCourt(tx, cls.branchId, courtId)
-            await assertTrainingCourtAvailable(tx, courtId, range, classId)
-          }
-          return tx.classSession.create({
-            data: {
-              classId,
-              courtId,
-              sessionDate,
-              timeStart,
-              timeEnd,
-              status: 'scheduled',
-              note: dto.note ?? null,
-            },
-          })
-        })
-      } catch (err: any) {
-        if (err?.code === 'P2002') {
-          session = await this.prisma.classSession.findUnique({ where: uniqueWhere })
-        } else {
-          throw err
+      session = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM training_classes WHERE id = ${classId} FOR NO KEY UPDATE`
+        const current = await tx.trainingClass.findUnique({ where: { id: classId } })
+        if (!current) throw new NotFoundException('Không tìm thấy lớp học')
+        this.assertCoachOwnsClass(current, user)
+
+        const courtId = dto.courtId ?? current.courtId
+        const range = { timeStart: dto.timeStart || current.timeStart, timeEnd: dto.timeEnd || current.timeEnd, date: sessionDate }
+        assertTrainingTime(range)
+        const currentGate = this.evaluateSessionTimeGate(dateStr, range.timeStart, range.timeEnd, user.role)
+        if (!currentGate.canOpen) {
+          throw new ForbiddenException(currentGate.lockReason || 'Chưa đến giờ mở sổ điểm danh')
         }
-      }
+        const alreadyOpen = await tx.classSession.findUnique({
+          where: { classId_sessionDate_timeStart: { classId, sessionDate, timeStart: range.timeStart } },
+        })
+        if (alreadyOpen) return alreadyOpen
+        if (dto.courtId) await this.requireClassCourt(tx, current.branchId, courtId)
+
+        const matchesClass = courtId === current.courtId && range.timeStart === current.timeStart &&
+          range.timeEnd === current.timeEnd && this.normalizeWeekdays(current.weekdays).includes(sessionDate.getUTCDay())
+        const scope = { courtId, coachId: current.coachId, classId: matchesClass ? classId : undefined }
+        // A regular attendance record can still be opened for a class that has already taken place.
+        if (!matchesClass || !currentGate.hasEndedTime) {
+          await lockTrainingResources(tx, scope)
+          await assertTrainingScheduleAvailable(tx, scope, range)
+        }
+        return tx.classSession.create({
+          data: {
+            classId, courtId, sessionDate, timeStart: range.timeStart, timeEnd: range.timeEnd,
+            status: 'scheduled', note: dto.note ?? null,
+          },
+        })
+      })
     }
 
     if (!session) throw new NotFoundException('Không thể khởi tạo buổi học')

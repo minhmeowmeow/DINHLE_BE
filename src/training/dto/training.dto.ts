@@ -8,6 +8,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -432,6 +433,55 @@ export class CreateTrainingClassDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean
+}
+
+export class TrainingSchedulePreviewDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  branchId: number
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  courtId: number
+
+  @IsOptional()
+  @IsUUID()
+  coachId?: string
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  classId?: number
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  trialLessonId?: number
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  date?: string
+
+  @IsArray()
+  @IsInt({ each: true })
+  @Min(0, { each: true })
+  @Max(6, { each: true })
+  weekdays: number[]
+
+  @Matches(/^\d{2}:\d{2}$/)
+  timeStart: string
+
+  @Matches(/^\d{2}:\d{2}$/)
+  timeEnd: string
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  weekStart: string
 }
 
 export class UpdateTrainingClassDto {
