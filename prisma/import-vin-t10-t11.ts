@@ -602,6 +602,14 @@ function mapStudentClasses(
 
   if (section === 'lon') {
     const res: Array<{ classCode: string; registeredWeekdays: number[] }> = [];
+    if (/8-10h|sáng/i.test(schedule)) {
+      const morningDays = days.filter((d) => d === 2 || d === 5);
+      res.push({
+        classCode: 'V1-LON-SANG',
+        registeredWeekdays: morningDays.length > 0 ? morningDays : [2, 5],
+      });
+      return res;
+    }
     const eveningDays = days.filter((d) => d >= 1 && d <= 6);
     if (eveningDays.length > 0) {
       res.push({ classCode: 'V1-LON-TOI', registeredWeekdays: eveningDays });
@@ -676,86 +684,92 @@ async function main() {
   const adminUser = await prisma.user.findFirst({ where: { role: 'admin' } });
   if (!adminUser) throw new Error('Không tìm thấy tài khoản admin.');
 
-  // 1. Clean up old V1 training/student demo data cleanly (never touch other branches or POS/booking invoices)
-  console.log('Cleaning old V1 training classes, sessions, attendances, statements, and demo students...');
+  // 1. Clean ALL old training classes, trial lessons, sessions, attendances, statements, and old students across ALL branches
+  console.log('Cleaning ALL old training classes, trial lessons, sessions, attendances, statements, and old students...');
   const oldStudents = await prisma.studentProfile.findMany({
-    where: { branchId },
     select: { userId: true },
   });
   const oldStudentIds = oldStudents.map((s) => s.userId);
-  const oldClasses = await prisma.trainingClass.findMany({
-    where: { branchId },
+
+  const oldTrainingInvoices = await prisma.invoice.findMany({
+    where: { tuitionStatementId: { not: null } },
     select: { id: true },
   });
-  const oldClassIds = oldClasses.map((c) => c.id);
+  const oldInvoiceIds = oldTrainingInvoices.map((i) => i.id);
+  if (oldInvoiceIds.length > 0) {
+    await prisma.payment.deleteMany({ where: { invoiceId: { in: oldInvoiceIds } } });
+    await prisma.invoiceItem.deleteMany({ where: { invoiceId: { in: oldInvoiceIds } } });
+    await prisma.invoice.deleteMany({ where: { id: { in: oldInvoiceIds } } });
+  }
 
-  const oldStatements = await prisma.tuitionStatement.findMany({
-    where: { student: { branchId } },
-    select: { id: true },
+  await prisma.attendance.updateMany({
+    data: { makeupForId: null, statementId: null },
   });
-  const oldStatementIds = oldStatements.map((s) => s.id);
-
-  if (oldStatementIds.length > 0) {
-    const oldInvoices = await prisma.invoice.findMany({
-      where: { tuitionStatementId: { in: oldStatementIds } },
-      select: { id: true },
-    });
-    const oldInvoiceIds = oldInvoices.map((i) => i.id);
-    if (oldInvoiceIds.length > 0) {
-      await prisma.payment.deleteMany({ where: { invoiceId: { in: oldInvoiceIds } } });
-      await prisma.invoiceItem.deleteMany({ where: { invoiceId: { in: oldInvoiceIds } } });
-      await prisma.invoice.deleteMany({ where: { id: { in: oldInvoiceIds } } });
-    }
-  }
-
-  if (oldClassIds.length > 0 || oldStudentIds.length > 0) {
-    await prisma.attendance.updateMany({
-      where: {
-        OR: [
-          ...(oldClassIds.length ? [{ session: { classId: { in: oldClassIds } } }] : []),
-          ...(oldStudentIds.length ? [{ studentId: { in: oldStudentIds } }] : []),
-        ],
-      },
-      data: { makeupForId: null, statementId: null },
-    });
-    await prisma.attendance.deleteMany({
-      where: {
-        OR: [
-          ...(oldClassIds.length ? [{ session: { classId: { in: oldClassIds } } }] : []),
-          ...(oldStudentIds.length ? [{ studentId: { in: oldStudentIds } }] : []),
-        ],
-      },
-    });
-    await prisma.studentLeaveRequest.deleteMany({
-      where: {
-        OR: [
-          ...(oldClassIds.length ? [{ classId: { in: oldClassIds } }] : []),
-          ...(oldStudentIds.length ? [{ studentId: { in: oldStudentIds } }] : []),
-        ],
-      },
-    });
-  }
-
-  if (oldStatementIds.length > 0) {
-    await prisma.tuitionStatement.deleteMany({ where: { id: { in: oldStatementIds } } });
-  }
-  if (oldClassIds.length > 0) {
-    await prisma.classSession.deleteMany({ where: { classId: { in: oldClassIds } } });
-    await prisma.classEnrollment.deleteMany({ where: { classId: { in: oldClassIds } } });
-  }
+  await prisma.attendance.deleteMany({});
+  await prisma.studentLeaveRequest.deleteMany({});
+  await prisma.tuitionStatement.deleteMany({});
+  await prisma.classSession.deleteMany({});
+  await prisma.classEnrollment.deleteMany({});
+  await prisma.studentPriceHistory.deleteMany({});
+  await prisma.trainingConsultation.updateMany({
+    data: { classId: null, trialLessonId: null },
+  });
+  await prisma.trainingTrialLesson.deleteMany({});
+  await prisma.studentProfile.deleteMany({});
   if (oldStudentIds.length > 0) {
-    await prisma.classEnrollment.deleteMany({ where: { studentId: { in: oldStudentIds } } });
-    await prisma.studentPriceHistory.deleteMany({ where: { studentId: { in: oldStudentIds } } });
-    await prisma.studentProfile.deleteMany({ where: { userId: { in: oldStudentIds } } });
-    // Delete orphan student users without blocking relations
+    // Delete orphan student users without blocking bookings/orders
     for (const userId of oldStudentIds) {
       await prisma.user.delete({ where: { id: userId } }).catch(() => null);
     }
   }
-  if (oldClassIds.length > 0) {
-    await prisma.trainingClass.deleteMany({ where: { id: { in: oldClassIds } } });
-  }
-  await prisma.studentCodeSequence.deleteMany({ where: { branchId } });
+  await prisma.trainingClass.deleteMany({});
+  await prisma.studentCodeSequence.deleteMany({});
+
+  // Upsert standard monthly training packages: Lớp Nhí = 120k, Lớp Lớn = 150k
+  const pkgNhi = await prisma.trainingPackage.upsert({
+    where: { code: 'GOI-NHI' },
+    update: {
+      name: 'Gói Nhí (6 - 12 tuổi)',
+      audience: 'kid',
+      pricePerSession: 120000,
+      totalSessions: 12,
+      isTrial: false,
+      isActive: true,
+      deletedAt: null,
+    },
+    create: {
+      code: 'GOI-NHI',
+      name: 'Gói Nhí (6 - 12 tuổi)',
+      audience: 'kid',
+      description: 'Lớp Nhí theo tháng (120.000đ/buổi).',
+      pricePerSession: 120000,
+      totalSessions: 12,
+      isTrial: false,
+      isActive: true,
+    },
+  });
+  const pkgLon = await prisma.trainingPackage.upsert({
+    where: { code: 'GOI-LON' },
+    update: {
+      name: 'Gói Lớp Lớn (Trên 12 tuổi & Người lớn)',
+      audience: 'adult',
+      pricePerSession: 150000,
+      totalSessions: 12,
+      isTrial: false,
+      isActive: true,
+      deletedAt: null,
+    },
+    create: {
+      code: 'GOI-LON',
+      name: 'Gói Lớp Lớn (Trên 12 tuổi & Người lớn)',
+      audience: 'adult',
+      description: 'Lớp Lớn theo tháng (150.000đ/buổi).',
+      pricePerSession: 150000,
+      totalSessions: 12,
+      isTrial: false,
+      isActive: true,
+    },
+  });
 
   // 2. Upsert 3 new coaches & collect all coaches
   const coachPassRaw = 'Coach@2026!';
@@ -822,7 +836,7 @@ async function main() {
     return first;
   };
 
-  // 3. Create 8 real training classes for V1
+  // 3. Create 9 real training classes for V1: Lớp Nhí = 120k, Lớp Lớn = 150k, Lớp Kèm Riêng = 300k
   const classDefs: Array<{
     code: string;
     name: string;
@@ -831,6 +845,7 @@ async function main() {
     audience: 'kid' | 'adult';
     pricePerSession: number;
     extraSessionFee: number;
+    packageId: number | null;
     coachId: string;
     courtId: number;
     weekdays: number[];
@@ -840,48 +855,51 @@ async function main() {
   }> = [
     {
       code: 'V1-GACHIEN',
-      name: 'Lớp Gà Chiến (T7 - CN 14:00-16:00)',
+      name: 'Lớp Nhí - Gà Chiến (T7 - CN 14:00-16:00)',
       classType: 'monthly',
       groupType: null,
       audience: 'kid',
-      pricePerSession: 150000,
-      extraSessionFee: 150000,
+      pricePerSession: 120000,
+      extraSessionFee: 120000,
+      packageId: pkgNhi.id,
       coachId: getCoachId('hlv_phuong'),
       courtId: courtByNum.get(1)!,
       weekdays: [6, 0],
       timeStart: '14:00',
       timeEnd: '16:00',
-      capacity: 12,
+      capacity: 14,
     },
     {
       code: 'V1-NHI-T35',
-      name: 'Lớp Nhí T3 - T5 (17:00-19:00)',
+      name: 'Lớp Nhí (T3 - T5 17:00-19:00)',
       classType: 'monthly',
       groupType: null,
       audience: 'kid',
-      pricePerSession: 150000,
-      extraSessionFee: 150000,
+      pricePerSession: 120000,
+      extraSessionFee: 120000,
+      packageId: pkgNhi.id,
       coachId: getCoachId('hlv_nguyen'),
       courtId: courtByNum.get(1)!,
       weekdays: [2, 4],
       timeStart: '17:00',
       timeEnd: '19:00',
-      capacity: 18,
+      capacity: 20,
     },
     {
       code: 'V1-NHI-T7CN',
-      name: 'Lớp Nhí T7 - CN (16:00-18:00)',
+      name: 'Lớp Nhí (T7 - CN 16:00-18:00)',
       classType: 'monthly',
       groupType: null,
       audience: 'kid',
-      pricePerSession: 150000,
-      extraSessionFee: 150000,
+      pricePerSession: 120000,
+      extraSessionFee: 120000,
+      packageId: pkgNhi.id,
       coachId: getCoachId('hlv_phuong'),
       courtId: courtByNum.get(2)!,
       weekdays: [6, 0],
       timeStart: '16:00',
       timeEnd: '18:00',
-      capacity: 22,
+      capacity: 24,
     },
     {
       code: 'V1-NHI-SANGT7',
@@ -889,8 +907,9 @@ async function main() {
       classType: 'monthly',
       groupType: null,
       audience: 'kid',
-      pricePerSession: 150000,
-      extraSessionFee: 150000,
+      pricePerSession: 120000,
+      extraSessionFee: 120000,
+      packageId: pkgNhi.id,
       coachId: getCoachId('hlv_dat'),
       courtId: courtByNum.get(1)!,
       weekdays: [6],
@@ -899,13 +918,30 @@ async function main() {
       capacity: 14,
     },
     {
-      code: 'V1-LON-TOI',
-      name: 'Lớp Lớn Tối T2 - T7 (20:00-22:00)',
+      code: 'V1-LON-SANG',
+      name: 'Lớp Lớn Sáng (T3 - T6 08:00-10:00)',
       classType: 'monthly',
       groupType: null,
       audience: 'adult',
       pricePerSession: 150000,
       extraSessionFee: 150000,
+      packageId: pkgLon.id,
+      coachId: getCoachId('hlv_vin_trogiang'),
+      courtId: courtByNum.get(3)!,
+      weekdays: [2, 5],
+      timeStart: '08:00',
+      timeEnd: '10:00',
+      capacity: 16,
+    },
+    {
+      code: 'V1-LON-TOI',
+      name: 'Lớp Lớn Tối (T2 - T7 20:00-22:00)',
+      classType: 'monthly',
+      groupType: null,
+      audience: 'adult',
+      pricePerSession: 150000,
+      extraSessionFee: 150000,
+      packageId: pkgLon.id,
       coachId: getCoachId('hvl_tranduyanh'),
       courtId: courtByNum.get(3)!,
       weekdays: [1, 2, 3, 4, 5, 6],
@@ -921,21 +957,23 @@ async function main() {
       audience: 'adult',
       pricePerSession: 150000,
       extraSessionFee: 150000,
+      packageId: pkgLon.id,
       coachId: getCoachId('hlv_dat'),
       courtId: courtByNum.get(3)!,
       weekdays: [0],
       timeStart: '18:00',
       timeEnd: '20:00',
-      capacity: 16,
+      capacity: 18,
     },
     {
       code: 'V1-RIENG-SANGT4',
-      name: 'Lớp Cầu Lông Vin Sáng (T4 09:00-11:00)',
+      name: 'Lớp Kèm Riêng - Vin Sáng T4 (09:00-11:00)',
       classType: 'private',
       groupType: 'friends',
       audience: 'adult',
       pricePerSession: 300000,
       extraSessionFee: 300000,
+      packageId: null,
       coachId: getCoachId('hlv_vin_trogiang'),
       courtId: courtByNum.get(4)!,
       weekdays: [3],
@@ -945,13 +983,14 @@ async function main() {
     },
     {
       code: 'V1-RIENG-1121',
-      name: 'Lớp Kèm Riêng 1:1 / 2:1 (V1)',
+      name: 'Lớp Kèm Riêng 1:1 & 2:1 (V1)',
       classType: 'private',
       groupType: null,
       audience: 'adult',
       pricePerSession: 300000,
       extraSessionFee: 300000,
-      coachId: getCoachId('hlv_phuong'),
+      packageId: null,
+      coachId: getCoachId('hlv1'),
       courtId: courtByNum.get(4)!,
       weekdays: [3, 6, 0],
       timeStart: '15:00',
@@ -1083,10 +1122,11 @@ async function main() {
   // Prepare student metadata deterministically before DB writes
   const preparedStudents = allStudents.map((st) => {
     const hasNhiTag = st.rawNames.some((n) => /\(nhí\)/i.test(n));
-    const isKid =
-      st.primarySection === 'gachien' || st.primarySection === 'nhi' || hasNhiTag;
+    const isKid = st.primarySection === 'gachien' || st.primarySection === 'nhi';
     const category =
       st.primarySection === 'rieng' ? 'RIENG' : isKid ? 'NHI' : 'LON';
+    const packageId = st.primarySection === 'rieng' ? null : isKid ? pkgNhi.id : pkgLon.id;
+    const packageTotalSessions = st.primarySection === 'rieng' ? 10 : null;
     categoryCounters[category] += 1;
     const seqNum = categoryCounters[category];
     const studentCode = `V1-${category}-${String(seqNum).padStart(4, '0')}`;
@@ -1119,21 +1159,8 @@ async function main() {
     }
     usedPhones.add(userPhone);
 
-    // Determine locked unit price per session
-    let lockedPrice = 150000;
-    if (st.primarySection === 'rieng') {
-      lockedPrice = 300000;
-    } else {
-      const refRow = st.t11Row?.sessions ? st.t11Row : st.t10Row || st.t11Row;
-      if (refRow && refRow.sessions > 0 && refRow.baseFee > 0) {
-        const unit = Math.round(refRow.baseFee / refRow.sessions);
-        if (unit >= 70000 && unit <= 200000) {
-          lockedPrice = unit;
-        }
-      } else if (st.primarySection === 'gachien' && !st.rawNames.some((n) => /150k/i.test(n))) {
-        lockedPrice = 120000;
-      }
-    }
+    // Strictly apply section pricing: Lớp Nhí (Gà Chiến + Nhí) = 120k, Lớp Lớn = 150k, Lớp Kèm Riêng = 300k
+    const lockedPrice = st.primarySection === 'rieng' ? 300000 : isKid ? 120000 : 150000;
 
     const latestRow = st.t11Row ?? st.t10Row!;
     const status: 'active' | 'paused' | 'left' = latestRow.colorStatus ?? 'active';
@@ -1172,6 +1199,7 @@ async function main() {
 
     const noteParts = [
       statusTag,
+      hasNhiTag && !isKid ? 'Học viên nhí học ca Lớp Lớn' : null,
       st.note ? st.note : null,
       st.address ? `ĐC: ${st.address}` : null,
       st.contact && !realPhone ? `LH: ${st.contact}` : null,
@@ -1187,6 +1215,8 @@ async function main() {
       studentCode,
       category,
       isKid,
+      packageId,
+      packageTotalSessions,
       lockedPrice,
       status,
       leftAt,
@@ -1221,6 +1251,8 @@ async function main() {
           branchId,
           trainingMode: item.st.primarySection === 'rieng' ? 'private' : 'monthly',
           audience: item.isKid ? 'kid' : 'adult',
+          packageId: item.packageId,
+          packageTotalSessions: item.packageTotalSessions,
           lockedPricePerSession: item.lockedPrice,
           startDate: item.startDate,
           guardianName: item.guardianName,
@@ -1233,9 +1265,11 @@ async function main() {
       await prisma.studentPriceHistory.create({
         data: {
           studentId: user.id,
+          packageId: item.packageId,
           lockedPrice: item.lockedPrice,
+          packageTotalSessions: item.packageTotalSessions,
           priorAttendedSessions: 0,
-          reason: 'Import học phí thực tế T10-T11/2026',
+          reason: 'Import phân lớp & đơn giá chuẩn T10-T11/2026',
           lockedById: adminUser.id,
         },
       });
@@ -1620,6 +1654,11 @@ async function main() {
     paused: createdStudents.filter((s) => s.status === 'paused').length,
     left: createdStudents.filter((s) => s.status === 'left').length,
   };
+  const groupPriceCounts = {
+    nhi120k: createdStudents.filter((s) => s.studentCode.includes('-NHI-') && s.lockedPrice === 120000).length,
+    lon150k: createdStudents.filter((s) => s.studentCode.includes('-LON-') && s.lockedPrice === 150000).length,
+    rieng300k: createdStudents.filter((s) => s.studentCode.includes('-RIENG-') && s.lockedPrice === 300000).length,
+  };
 
   console.log('\n=== IMPORT V1 T10 & T11 COMPLETED ===');
   console.log(`Coaches created/updated: ${newCoachesSeed.map((c) => c.username).join(', ')}`);
@@ -1627,6 +1666,7 @@ async function main() {
   console.log(
     `Students created at V1: ${createdStudents.length} (active=${statusCounts.active}, paused/Hồng=${statusCounts.paused}, left/Đỏ=${statusCounts.left})`,
   );
+  console.log(`Students by group & lockedPrice: ${JSON.stringify(groupPriceCounts)}`);
   console.log(`ClassSessions created: ${sessionMap.size}`);
   console.log(`Attendances created: ${attRows.length}`);
   console.log(

@@ -34,6 +34,7 @@ import {
   UpdateTrainingClassDto,
 } from './dto/training.dto'
 
+const DEFAULT_KID_MONTHLY_SESSION_PRICE = 120000
 const DEFAULT_MONTHLY_SESSION_PRICE = 150000
 const DEFAULT_EXTRA_SESSION_FEE = 150000
 const DEFAULT_PRIVATE_SESSION_PRICE = 300000
@@ -960,7 +961,9 @@ export class TrainingService {
         ? this.toNumber(legacyPkg.pricePerSession)
         : trainingMode === 'private'
           ? DEFAULT_PRIVATE_SESSION_PRICE
-          : DEFAULT_MONTHLY_SESSION_PRICE
+          : audience === 'kid'
+            ? DEFAULT_KID_MONTHLY_SESSION_PRICE
+            : DEFAULT_MONTHLY_SESSION_PRICE
 
     const lockedPrice = dto.lockedPricePerSession ?? defaultPrice
     const startDateStr = dto.startDate || this.todayDateString()
@@ -1950,8 +1953,18 @@ export class TrainingService {
     const audience: 'kid' | 'adult' = dto.audience || 'kid'
     const pricePerSession =
       dto.pricePerSession ??
-      (classType === 'private' ? DEFAULT_PRIVATE_SESSION_PRICE : DEFAULT_MONTHLY_SESSION_PRICE)
-    const extraSessionFee = dto.extraSessionFee ?? DEFAULT_EXTRA_SESSION_FEE
+      (classType === 'private'
+        ? DEFAULT_PRIVATE_SESSION_PRICE
+        : audience === 'kid'
+          ? DEFAULT_KID_MONTHLY_SESSION_PRICE
+          : DEFAULT_MONTHLY_SESSION_PRICE)
+    const extraSessionFee =
+      dto.extraSessionFee ??
+      (classType === 'private'
+        ? DEFAULT_PRIVATE_SESSION_PRICE
+        : audience === 'kid'
+          ? DEFAULT_KID_MONTHLY_SESSION_PRICE
+          : DEFAULT_EXTRA_SESSION_FEE)
     const range = { timeStart: dto.timeStart, timeEnd: dto.timeEnd, weekdays }
     assertTrainingTime(range)
 
