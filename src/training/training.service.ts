@@ -569,9 +569,11 @@ export class TrainingService {
       (a: any) => a.needsMakeup && !a.isReserved && !a.madeUpBy,
     )
     const activeEnrollments = (s.enrollments || []).filter((e: any) => e.isActive)
+    const displayEnrollments =
+      activeEnrollments.length > 0 ? activeEnrollments : s.enrollments || []
     const currentMonth = this.currentMonthString()
     const currentMonthSchedule =
-      trainingMode === 'monthly'
+      trainingMode === 'monthly' && s.status === 'active'
         ? this.computeScheduledDatesForMonth(
             currentMonth,
             activeEnrollments.map((e: any) => ({
@@ -629,7 +631,7 @@ export class TrainingService {
       guardianPhone: s.guardianPhone,
       note: s.note,
       status: s.status,
-      classes: activeEnrollments.map((e: any) => {
+      classes: displayEnrollments.map((e: any) => {
         const classDays = this.normalizeWeekdays(e.class.weekdays)
         const regRaw = this.normalizeWeekdays(e.registeredWeekdays)
         const registeredWeekdays = regRaw.length > 0 ? regRaw : classDays
@@ -754,7 +756,12 @@ export class TrainingService {
     if (filters.packageId) where.packageId = Number(filters.packageId)
     if (filters.status) where.status = filters.status
     if (filters.classId) {
-      where.enrollments = { some: { classId: Number(filters.classId), isActive: true } }
+      where.enrollments = {
+        some: {
+          classId: Number(filters.classId),
+          ...(filters.status ? {} : { isActive: true }),
+        },
+      }
     }
     if (filters.branchId) where.branchId = filters.branchId
     if (filters.search?.trim()) {
@@ -774,7 +781,6 @@ export class TrainingService {
         user: true,
         package: true,
         enrollments: {
-          where: { isActive: true },
           include: {
             class: { include: { coach: { select: { fullName: true } } } },
           },
@@ -1193,6 +1199,20 @@ export class TrainingService {
           ...(dto.status !== undefined && { status: dto.status }),
         },
       })
+
+      if (dto.status !== undefined && dto.status !== profile.status) {
+        if (dto.status === 'left' || dto.status === 'paused') {
+          await tx.classEnrollment.updateMany({
+            where: { studentId, isActive: true },
+            data: { isActive: false, leftAt: now },
+          })
+        } else if (dto.status === 'active') {
+          await tx.classEnrollment.updateMany({
+            where: { studentId },
+            data: { isActive: true, leftAt: null },
+          })
+        }
+      }
 
       if (priceChanged || sessionsChanged || modeChanged || renewingPrivate) {
         await tx.studentPriceHistory.create({
