@@ -86,6 +86,8 @@ export class TrainingController {
     @Query('classId') classId: string | undefined,
     @Query('branchId') branchId: string | undefined,
     @Query('status') status: string | undefined,
+    @Query('periodMonth') periodMonth: string | undefined,
+    @Query('tuitionStatus') tuitionStatus: 'paid' | 'unpaid' | undefined,
     @Query('search') search: string | undefined,
     @CurrentUser() user: any,
   ) {
@@ -97,6 +99,8 @@ export class TrainingController {
         classId: classId ? Number(classId) : undefined,
         branchId: branchId ? Number(branchId) : undefined,
         status,
+        periodMonth,
+        tuitionStatus,
         search,
       },
       user,

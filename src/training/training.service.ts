@@ -669,6 +669,19 @@ export class TrainingService {
           }
         : null,
       pendingMakeupsCount: pendingMakeups.length,
+      monthlyTuition: hidePricing
+        ? []
+        : (s.statements || [])
+            .filter((st: any) => st.status !== 'cancelled' && this.toNumber(st.totalAmount) > 0)
+            .map((st: any) => ({
+              id: st.id,
+              periodMonth: st.periodMonth,
+              scheduledSessions: st.scheduledSessions,
+              baseTuitionAmount: this.toNumber(st.baseTuitionAmount),
+              totalAmount: this.toNumber(st.totalAmount),
+              status: st.status === 'paid' ? ('paid' as const) : ('unpaid' as const),
+              paymentMethod: st.paymentMethod ?? null,
+            })),
       createdAt: s.createdAt,
     }
   }
@@ -747,6 +760,8 @@ export class TrainingService {
       classId?: number
       branchId?: number
       status?: string
+      periodMonth?: string
+      tuitionStatus?: 'paid' | 'unpaid'
       search?: string
     },
     viewer?: any,
@@ -760,11 +775,32 @@ export class TrainingService {
       where.enrollments = {
         some: {
           classId: Number(filters.classId),
-          ...(filters.status ? {} : { isActive: true }),
+          ...(filters.status || filters.periodMonth ? {} : { isActive: true }),
         },
       }
     }
     if (filters.branchId) where.branchId = filters.branchId
+    if (filters.periodMonth?.trim()) {
+      where.statements = {
+        some: {
+          periodMonth: filters.periodMonth.trim(),
+          totalAmount: { gt: 0 },
+          status:
+            filters.tuitionStatus === 'paid'
+              ? 'paid'
+              : filters.tuitionStatus === 'unpaid'
+                ? 'issued'
+                : { not: 'cancelled' },
+        },
+      }
+    } else if (filters.tuitionStatus) {
+      where.statements = {
+        some: {
+          totalAmount: { gt: 0 },
+          status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+        },
+      }
+    }
     if (filters.search?.trim()) {
       const q = filters.search.trim()
       where.OR = [
@@ -785,6 +821,10 @@ export class TrainingService {
           include: {
             class: { include: { coach: { select: { fullName: true } } } },
           },
+        },
+        statements: {
+          where: { status: { not: 'cancelled' }, totalAmount: { gt: 0 } },
+          orderBy: { periodMonth: 'desc' },
         },
         attendances: {
           where: { needsMakeup: true, isReserved: false },
@@ -3547,15 +3587,27 @@ export class TrainingService {
 
   async previewMonthlyBilling(month: string) {
     const { start, endExclusive } = this.monthDateRange(month)
+    const currentMonth = this.currentMonthString()
+    const existingMonthCount = await this.prisma.tuitionStatement.count({
+      where: { periodMonth: month, status: { not: 'cancelled' }, totalAmount: { gt: 0 } },
+    })
+    const useActualStatementsOnly = month < currentMonth || existingMonthCount > 0
 
     const students = await this.prisma.studentProfile.findMany({
-      where: {
-        OR: [
-          { status: 'active' },
-          { attendances: { some: { session: { sessionDate: { gte: start, lt: endExclusive } } } } },
-          { statements: { some: { periodMonth: month } } },
-        ],
-      },
+      where: useActualStatementsOnly
+        ? {
+            statements: {
+              some: {
+                periodMonth: month,
+                status: { not: 'cancelled' },
+                totalAmount: { gt: 0 },
+              },
+            },
+          }
+        : {
+            status: 'active',
+            startDate: { lt: endExclusive },
+          },
       include: {
         user: true,
         package: true,
@@ -3565,7 +3617,7 @@ export class TrainingService {
           include: { madeUpBy: { select: { id: true } } },
         },
         statements: {
-          where: { periodMonth: month },
+          where: { periodMonth: month, status: { not: 'cancelled' }, totalAmount: { gt: 0 } },
           include: { invoice: true },
         },
       },
@@ -3613,19 +3665,25 @@ export class TrainingService {
       }
     })
 
+    const totalAmount = rows.reduce((sum, r) => sum + r.estimatedTotal, 0)
+    const paidRows = rows.filter((r) => r.statement?.status === 'paid')
+    const unpaidRows = rows.filter((r) => r.statement && r.statement.status !== 'paid')
+    const paidAmount = paidRows.reduce((sum, r) => sum + (r.statement?.totalAmount ?? 0), 0)
+
     const summary = {
       month,
       totalStudents: rows.length,
+      paidCount: paidRows.length,
+      unpaidCount: unpaidRows.length,
       totalScheduledSessions: rows.reduce((sum, r) => sum + r.scheduledSessions, 0),
       totalAttendedSessions: rows.reduce((sum, r) => sum + r.attendedCount, 0),
       totalMakeupSessions: rows.reduce((sum, r) => sum + r.makeupCount, 0),
       totalAbsentSessions: rows.reduce((sum, r) => sum + r.absentCount, 0),
       totalExtraSessions: rows.reduce((sum, r) => sum + r.extraSessionsCount, 0),
       totalExtraPaidAtCourt: rows.reduce((sum, r) => sum + r.extraPaidAmount, 0),
-      totalAmount: rows.reduce((sum, r) => sum + r.estimatedTotal, 0),
-      paidAmount: rows
-        .filter((r) => r.statement?.status === 'paid')
-        .reduce((sum, r) => sum + (r.statement?.totalAmount ?? 0), 0),
+      totalAmount,
+      paidAmount,
+      unpaidAmount: Math.max(0, totalAmount - paidAmount),
     }
 
     return { summary, items: rows }

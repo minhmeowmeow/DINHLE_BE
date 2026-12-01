@@ -1116,7 +1116,10 @@ async function main() {
     enrollments: Array<{ classCode: string; registeredWeekdays: number[] }>;
   }
 
-  const allStudents = Array.from(studentMap.values());
+  const allStudents = Array.from(studentMap.values()).filter(
+    (st) => (st.t10Row?.actualFee ?? 0) > 0 || (st.t11Row?.actualFee ?? 0) > 0,
+  );
+  console.log(`Students with actual tuition > 0đ (T10 or T11): ${allStudents.length}`);
   let syntheticPhoneSeq = 1;
 
   // Prepare student metadata deterministically before DB writes
@@ -1341,7 +1344,7 @@ async function main() {
 
     for (const m of months) {
       const row = m.row;
-      if (!row) continue;
+      if (!row || row.actualFee <= 0) continue;
 
       const enrList = mapStudentClasses(row.section, row.schedule || stRec.merged.schedule, stRec.merged.contact);
       const selectedDatePairs: Array<{ classCode: string; dateToken: string }> = [];
@@ -1620,9 +1623,13 @@ async function main() {
   // 10. Summary verification report
   const sumStats = {
     t10Count: 0,
+    t10PaidCount: 0,
+    t10UnpaidCount: 0,
     t10Paid: 0,
     t10Unpaid: 0,
     t11Count: 0,
+    t11PaidCount: 0,
+    t11UnpaidCount: 0,
     t11Paid: 0,
     t11Unpaid: 0,
     t10BySection: {} as Record<string, { count: number; total: number }>,
@@ -1632,16 +1639,26 @@ async function main() {
   for (const ps of plannedStatements) {
     if (ps.periodMonth === '2026-10') {
       sumStats.t10Count += 1;
-      if (ps.row.isPaid) sumStats.t10Paid += ps.row.actualFee;
-      else sumStats.t10Unpaid += ps.row.actualFee;
+      if (ps.row.isPaid) {
+        sumStats.t10Paid += ps.row.actualFee;
+        sumStats.t10PaidCount += 1;
+      } else {
+        sumStats.t10Unpaid += ps.row.actualFee;
+        sumStats.t10UnpaidCount += 1;
+      }
       const sec = ps.row.section;
       sumStats.t10BySection[sec] = sumStats.t10BySection[sec] || { count: 0, total: 0 };
       sumStats.t10BySection[sec].count += 1;
       sumStats.t10BySection[sec].total += ps.row.actualFee;
     } else {
       sumStats.t11Count += 1;
-      if (ps.row.isPaid) sumStats.t11Paid += ps.row.actualFee;
-      else sumStats.t11Unpaid += ps.row.actualFee;
+      if (ps.row.isPaid) {
+        sumStats.t11Paid += ps.row.actualFee;
+        sumStats.t11PaidCount += 1;
+      } else {
+        sumStats.t11Unpaid += ps.row.actualFee;
+        sumStats.t11UnpaidCount += 1;
+      }
       const sec = ps.row.section;
       sumStats.t11BySection[sec] = sumStats.t11BySection[sec] || { count: 0, total: 0 };
       sumStats.t11BySection[sec].count += 1;
@@ -1670,11 +1687,11 @@ async function main() {
   console.log(`ClassSessions created: ${sessionMap.size}`);
   console.log(`Attendances created: ${attRows.length}`);
   console.log(
-    `T10 Statements (${sumStats.t10Count}): paid=${sumStats.t10Paid.toLocaleString('en-US')} VND, unpaid=${sumStats.t10Unpaid.toLocaleString('en-US')} VND, total=${(sumStats.t10Paid + sumStats.t10Unpaid).toLocaleString('en-US')} VND`,
+    `T10 Statements (${sumStats.t10Count}): paid=${sumStats.t10PaidCount} HV (${sumStats.t10Paid.toLocaleString('en-US')} VND), unpaid=${sumStats.t10UnpaidCount} HV (${sumStats.t10Unpaid.toLocaleString('en-US')} VND), total=${(sumStats.t10Paid + sumStats.t10Unpaid).toLocaleString('en-US')} VND`,
   );
   console.log('T10 By Section:', JSON.stringify(sumStats.t10BySection));
   console.log(
-    `T11 Statements (${sumStats.t11Count}): paid=${sumStats.t11Paid.toLocaleString('en-US')} VND, unpaid=${sumStats.t11Unpaid.toLocaleString('en-US')} VND, total=${(sumStats.t11Paid + sumStats.t11Unpaid).toLocaleString('en-US')} VND`,
+    `T11 Statements (${sumStats.t11Count}): paid=${sumStats.t11PaidCount} HV (${sumStats.t11Paid.toLocaleString('en-US')} VND), unpaid=${sumStats.t11UnpaidCount} HV (${sumStats.t11Unpaid.toLocaleString('en-US')} VND), total=${(sumStats.t11Paid + sumStats.t11Unpaid).toLocaleString('en-US')} VND`,
   );
   console.log('T11 By Section:', JSON.stringify(sumStats.t11BySection));
   console.log(`Credentials TSV written to: ${tsvPath}`);
