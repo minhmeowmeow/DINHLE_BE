@@ -8,10 +8,38 @@ import { AllowBranchEmployee, CurrentUser, Roles } from '../auth/decorators/inde
 export class StatsController {
   constructor(private readonly statsService: StatsService) {}
 
-  // GET /api/stats/dashboard?range=7d|30d|month|today
+  // GET /api/stats/dashboard?range=7d|30d|month|today|all&branchId=...
   @Get('dashboard')
-  getDashboard(@Query('range') range: string = '30d') {
-    return this.statsService.getDashboard(range)
+  getDashboard(
+    @Query('range') range: string = '30d',
+    @Query('branchId') branchId?: string,
+  ) {
+    return this.statsService.getDashboard(range, branchId)
+  }
+
+  // GET /api/stats/revenue-export?range=all|today|week|month|30d|custom&branchId=...&from=...&to=...
+  @Get('revenue-export')
+  @Roles('admin')
+  getRevenueExport(
+    @Query('range') range: string = 'all',
+    @Query('branchId') branchId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.statsService.getRevenueExportReport(range, branchId, from, to)
+  }
+
+  // GET /api/stats/attendance-report?range=all|today|week|month|30d|custom&branchId=...&from=...&to=...&classId=...
+  @Get('attendance-report')
+  @Roles('admin')
+  getAttendanceReport(
+    @Query('range') range: string = 'all',
+    @Query('branchId') branchId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('classId') classId?: string,
+  ) {
+    return this.statsService.getAttendanceReport(range, branchId, from, to, classId)
   }
 
   @Get('court-occupancy')
