@@ -12,6 +12,14 @@ export interface JwtPayload {
   warehouseId: number | null;
 }
 
+const JWT_USER_CACHE = new Map<string, { user: any; expiresAt: number }>();
+const JWT_USER_CACHE_TTL_MS = 10_000;
+
+export function invalidateJwtUserCache(userId?: string) {
+  if (userId) JWT_USER_CACHE.delete(userId);
+  else JWT_USER_CACHE.clear();
+}
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
@@ -28,6 +36,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   // Chạy sau khi verify token thành công → gắn vào request.user
   async validate(payload: JwtPayload) {
+    const cached = JWT_USER_CACHE.get(payload.sub);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.user };
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       select: {
@@ -47,6 +60,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     if (!user) throw new UnauthorizedException('Token không hợp lệ');
 
-    return user; // → req.user
+    JWT_USER_CACHE.set(payload.sub, {
+      user,
+      expiresAt: Date.now() + JWT_USER_CACHE_TTL_MS,
+    });
+    return { ...user }; // → req.user (clone để RolesGuard không mutate cache)
   }
 }

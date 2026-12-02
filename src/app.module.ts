@@ -38,8 +38,8 @@ import { TrainingModule } from './training/training.module';
 @Module({
   imports: [
             ConfigModule.forRoot({ isGlobal: true }),
-            // Rate Limiting: tối đa 5 requests / 1 giây mỗi IP
-            ThrottlerModule.forRoot([{ ttl: 1000, limit: 5 }]),
+            // Rate Limiting: tối đa 60 requests / 1 giây mỗi IP (đủ cho load song song dashboard/admin mà vẫn chống spam)
+            ThrottlerModule.forRoot([{ ttl: 1000, limit: 60 }]),
             PrismaModule,
             AuthModule,
             BranchesModule,

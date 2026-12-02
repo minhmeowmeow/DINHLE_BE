@@ -6,6 +6,7 @@ import { TransformInterceptor } from './common/interceptors/transform.intercepto
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { ThrottleExceptionFilter } from './common/filters/throttle-exception.filter';
 import helmet from 'helmet';
+import compression from 'compression';
 import { join } from 'path';
 import * as fs from 'fs';
 
@@ -19,6 +20,7 @@ async function bootstrap() {
   // - Strict-Transport-Security (HSTS)
   // - Ẩn X-Powered-By header
   app.use(helmet());
+  app.use(compression({ threshold: 1024 }));
 
   // Đảm bảo thư mục uploads tồn tại
   const uploadsDir = join(process.cwd(), 'uploads');

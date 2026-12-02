@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, ConflictException, BadRequestException, 
 import { PrismaService } from '../prisma/prisma.service'
 import { CreateUserDto, UpdateUserDto, ResetPasswordDto, UpdatePermissionsDto } from './dto/user.dto'
 import { resolveStaffPermissions, sanitizePermissionsInput } from '../auth/staff-permissions'
+import { invalidateJwtUserCache } from '../auth/strategies/jwt.strategy'
 import * as bcrypt from 'bcrypt'
 
 const USER_SELECT = {
@@ -170,6 +171,7 @@ export class UsersService {
       },
       select: USER_SELECT,
     })
+    invalidateJwtUserCache(id)
     return this.mapUser(user)
   }
 
@@ -188,6 +190,7 @@ export class UsersService {
       data: { permissions: nextPerms as any },
       select: USER_SELECT,
     })
+    invalidateJwtUserCache(id)
     return this.mapUser(user)
   }
 
@@ -294,6 +297,7 @@ export class UsersService {
       throw new ForbiddenException('Chỉ Admin mới có quyền xóa tài khoản Admin')
     }
     await this.prisma.user.delete({ where: { id } })
+    invalidateJwtUserCache(id)
     return { message: 'Đã xóa người dùng' }
   }
 }
