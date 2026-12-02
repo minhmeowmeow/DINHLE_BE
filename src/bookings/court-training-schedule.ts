@@ -17,9 +17,12 @@ type WeeklyRange = TimeRange & { weekdays: number[]; weekdayHours?: WeekdayHours
 type TrainingRange = WeeklyRange | (TimeRange & { date: Date });
 type TrainingScope = {
   courtId: number | null;
+  courtIds?: number[];
   coachId?: string | null;
+  coachIds?: string[];
   classId?: number;
   excludeClassSessions?: boolean;
+  excludeSessionId?: string;
   trialLessonId?: number;
 };
 type ReservationDates = Date | { gte: Date; lt?: Date };
@@ -102,14 +105,34 @@ export async function lockCourts(
   await tx.$queryRaw`SELECT id FROM courts WHERE id IN (${Prisma.join(courtIds)}) ORDER BY id FOR NO KEY UPDATE`;
 }
 
+function resolveScopeCourtIds(scope: TrainingScope): number[] {
+  const ids = new Set<number>();
+  if (scope.courtId != null) ids.add(scope.courtId);
+  for (const id of scope.courtIds ?? []) {
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0) ids.add(id);
+  }
+  return Array.from(ids).sort((a, b) => a - b);
+}
+
+function resolveScopeCoachIds(scope: TrainingScope): string[] {
+  const ids = new Set<string>();
+  if (scope.coachId) ids.add(scope.coachId);
+  for (const id of scope.coachIds ?? []) {
+    if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+  }
+  return Array.from(ids).sort();
+}
+
 export async function lockTrainingResources(
   tx: Prisma.TransactionClient,
   scope: TrainingScope,
 ) {
-  if (scope.coachId) {
-    await tx.$queryRaw`SELECT id FROM users WHERE id = ${scope.coachId}::uuid FOR NO KEY UPDATE`;
+  const coachIds = resolveScopeCoachIds(scope);
+  for (const coachId of coachIds) {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${coachId}::uuid FOR NO KEY UPDATE`;
   }
-  if (scope.courtId) await lockCourts(tx, [scope.courtId]);
+  const courtIds = resolveScopeCourtIds(scope);
+  if (courtIds.length > 0) await lockCourts(tx, courtIds);
 }
 
 function meetsOn(weekdays: Prisma.JsonValue, day: number) {
@@ -131,14 +154,23 @@ export async function getCourtTrainingRanges(
   const [classes, sessions, trials] = await Promise.all([
     date >= today
       ? db.trainingClass.findMany({
-          where: { isActive: true, court },
+          where: {
+            isActive: true,
+            OR: [{ court }, { classCourts: { some: { court } } }],
+          },
           select: {
             courtId: true,
+            classCourts: { select: { courtId: true, court: { select: { branchId: true } } } },
             name: true,
             weekdays: true,
             weekdayHours: true,
             timeStart: true,
             timeEnd: true,
+            sessions: {
+              where: { sessionDate: date, overridesRecurring: true, status: { not: 'cancelled' } },
+              select: { id: true },
+              take: 1,
+            },
           },
         })
       : [],
@@ -167,11 +199,24 @@ export async function getCourtTrainingRanges(
   ]);
 
   return [
-    ...classes.flatMap((cls) =>
-      cls.courtId !== null && meetsOn(cls.weekdays, date.getUTCDay())
-        ? [{ courtId: cls.courtId, className: cls.name, ...trainingHoursOnDay(cls, date.getUTCDay()) }]
-        : [],
-    ),
+    ...classes.flatMap((cls) => {
+      if (cls.sessions?.length || !meetsOn(cls.weekdays, date.getUTCDay())) return [];
+      const hours = trainingHoursOnDay(cls, date.getUTCDay());
+      const matchedCourtIds = new Set<number>();
+      if (cls.courtId !== null) {
+        if (!scope.courtId || cls.courtId === scope.courtId) matchedCourtIds.add(cls.courtId);
+      }
+      for (const link of cls.classCourts ?? []) {
+        if (scope.courtId ? link.courtId === scope.courtId : link.court.branchId === scope.branchId) {
+          matchedCourtIds.add(link.courtId);
+        }
+      }
+      return Array.from(matchedCourtIds).map((cid) => ({
+        courtId: cid,
+        className: cls.name,
+        ...hours,
+      }));
+    }),
     ...sessions.flatMap(({ courtId, class: cls, timeStart, timeEnd }) =>
       courtId !== null
         ? [{ courtId, className: cls.name, timeStart, timeEnd }]
@@ -392,99 +437,136 @@ async function readTrainingSchedule(
   dates: ReservationDates,
   includeOwners: boolean,
 ) {
-  const { courtId, coachId, classId, trialLessonId } = scope;
+  const { classId, trialLessonId } = scope;
+  const targetCourtIds = resolveScopeCourtIds(scope);
+  const targetCoachIds = resolveScopeCoachIds(scope);
+  const ownOverrides = classId !== undefined && 'weekdays' in range;
+  const overrideFilter = { overridesRecurring: true, status: { not: 'cancelled' as const }, sessionDate: dates };
   const classScope: Prisma.TrainingClassWhereInput[] = [];
   const sessionScope: Prisma.ClassSessionWhereInput[] = [];
-  if (courtId !== null) {
-    classScope.push({ courtId });
-    sessionScope.push({ courtId });
+  if (targetCourtIds.length > 0) {
+    classScope.push({ courtId: { in: targetCourtIds } });
+    classScope.push({ classCourts: { some: { courtId: { in: targetCourtIds } } } });
+    sessionScope.push({ courtId: { in: targetCourtIds } });
   }
-  if (coachId) {
-    classScope.push({ coachId });
-    sessionScope.push({ class: { coachId } });
-  }
-  const [reservations, classes, sessions, trials] = await Promise.all([
-    courtId === null ? [] : getCourtReservations(db, courtId, dates, undefined, includeOwners),
-    db.trainingClass.findMany({
-      where: {
-        isActive: true,
-        id: classId === undefined ? undefined : { not: classId },
-        OR: classScope,
-      },
-      select: {
-        name: true,
-        weekdays: true,
-        weekdayHours: true,
-        timeStart: true,
-        timeEnd: true,
-        courtId: true,
-        coachId: true,
-        ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
-        court: { select: { name: true } },
-      },
-    }),
-    db.classSession.findMany({
-      where: {
-        sessionDate: dates,
-        status: { not: 'cancelled' },
-        ...(scope.excludeClassSessions && classId !== undefined && { classId: { not: classId } }),
-        OR: sessionScope,
-      },
-      select: {
-        classId: true,
-        sessionDate: true,
-        timeStart: true,
-        timeEnd: true,
-        courtId: true,
-        court: { select: { name: true } },
-        class: {
-          select: {
-            name: true,
-            coachId: true,
-            ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
-          },
-        },
-      },
-    }),
-    db.trainingTrialLesson.findMany({
-      where: {
-        id: trialLessonId === undefined ? undefined : { not: trialLessonId },
-        isPublished: true,
-        deletedAt: null,
-        startsAt: trialStartDates(dates),
+  if (targetCoachIds.length > 0) {
+    classScope.push({ coachId: { in: targetCoachIds } });
+    classScope.push({ classCoaches: { some: { coachId: { in: targetCoachIds } } } });
+    sessionScope.push({
+      class: {
         OR: [
-          ...(courtId === null ? [] : [{ courtId }]),
-          ...(coachId ? [{ coachId }] : []),
+          { coachId: { in: targetCoachIds } },
+          { classCoaches: { some: { coachId: { in: targetCoachIds } } } },
         ],
       },
-      select: {
-        title: true,
-        startsAt: true,
-        endsAt: true,
-        courtId: true,
-        coachId: true,
-        ...(includeOwners && { coachName: true, coach: { select: scheduleAccountSelect } }),
-        court: { select: { name: true } },
-      },
-    }),
+    });
+  }
+  if (ownOverrides) sessionScope.push({ classId, overridesRecurring: true });
+  const [reservationLists, classes, sessions, trials] = await Promise.all([
+    Promise.all(
+      targetCourtIds.map((cid) =>
+        getCourtReservations(db, cid, dates, undefined, includeOwners),
+      ),
+    ),
+    classScope.length === 0
+      ? []
+      : db.trainingClass.findMany({
+          where: {
+            isActive: true,
+            id: classId === undefined ? undefined : { not: classId },
+            OR: classScope,
+          },
+          select: {
+            name: true,
+            weekdays: true,
+            weekdayHours: true,
+            timeStart: true,
+            timeEnd: true,
+            courtId: true,
+            coachId: true,
+            sessions: { where: overrideFilter, select: { sessionDate: true } },
+            ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
+            court: { select: { name: true } },
+            classCourts: { select: { courtId: true, court: { select: { name: true } } } },
+            classCoaches: {
+              select: {
+                coachId: true,
+                ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
+              },
+            },
+          },
+        }),
+    sessionScope.length === 0
+      ? []
+      : db.classSession.findMany({
+          where: {
+            sessionDate: dates,
+            status: { not: 'cancelled' },
+            ...(scope.excludeClassSessions && classId !== undefined && { classId: { not: classId } }),
+            ...(scope.excludeSessionId && { id: { not: scope.excludeSessionId } }),
+            OR: sessionScope,
+          },
+          select: {
+            classId: true,
+            sessionDate: true,
+            timeStart: true,
+            timeEnd: true,
+            courtId: true,
+            overridesRecurring: true,
+            court: { select: { name: true } },
+            class: {
+              select: {
+                name: true,
+                coachId: true,
+                ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
+                classCoaches: { select: { coachId: true } },
+              },
+            },
+          },
+        }),
+    targetCourtIds.length === 0 && targetCoachIds.length === 0
+      ? []
+      : db.trainingTrialLesson.findMany({
+          where: {
+            id: trialLessonId === undefined ? undefined : { not: trialLessonId },
+            isPublished: true,
+            deletedAt: null,
+            startsAt: trialStartDates(dates),
+            OR: [
+              ...(targetCourtIds.length === 0 ? [] : [{ courtId: { in: targetCourtIds } }]),
+              ...(targetCoachIds.length === 0 ? [] : [{ coachId: { in: targetCoachIds } }]),
+            ],
+          },
+          select: {
+            title: true,
+            startsAt: true,
+            endsAt: true,
+            courtId: true,
+            coachId: true,
+            ...(includeOwners && { coachName: true, coach: { select: scheduleAccountSelect } }),
+            court: { select: { name: true } },
+          },
+        }),
   ]);
+  const reservations = reservationLists.flat();
 
   function lesson(
     name: string,
     time: TimeRange,
-    entryCourt: number | null,
-    entryCoach: string | null,
+    entryCourts: Array<number | null>,
+    entryCoaches: Array<string | null>,
     courtName?: string,
     owner?: ScheduleOwner | null,
     kind: 'training' | 'trial' = 'training',
   ): ScheduleEntry {
-    const sameCourt = courtId !== null && courtId === entryCourt;
+    const sameCourt = entryCourts.some((cid) => cid !== null && targetCourtIds.includes(cid));
+    const sameCoach = entryCoaches.some((cid) => cid !== null && targetCoachIds.includes(cid));
     return {
       timeStart: time.timeStart,
       timeEnd: time.timeEnd,
       kind,
       resource: sameCourt
-        ? coachId && coachId === entryCoach
+        ? sameCoach
           ? 'both'
           : 'court'
         : 'coach',
@@ -494,18 +576,45 @@ async function readTrainingSchedule(
     };
   }
 
-  const recurring = classes.flatMap((cls) =>
-    Array.from({ length: 7 }, (_, day) => day)
+  const recurring = classes.flatMap((cls) => {
+    const clsCourtIds = Array.from(
+      new Set([
+        ...(cls.courtId !== null ? [cls.courtId] : []),
+        ...(cls.classCourts ?? []).map((cc) => cc.courtId),
+      ]),
+    );
+    const clsCoachIds = Array.from(
+      new Set([
+        cls.coachId,
+        ...(cls.classCoaches ?? []).map((cc) => cc.coachId),
+      ]),
+    );
+    const matchedCourt = (cls.classCourts ?? []).find((cc) => targetCourtIds.includes(cc.courtId));
+    const courtName = matchedCourt?.court?.name ?? cls.court?.name;
+    const excludedDates = new Set((cls.sessions ?? []).map(({ sessionDate }) => dateToken(sessionDate)));
+    return Array.from({ length: 7 }, (_, day) => day)
       .filter((day) => meetsOn(cls.weekdays, day))
       .map((weekday) => ({
-        ...lesson(cls.name, trainingHoursOnDay(cls, weekday), cls.courtId, cls.coachId, cls.court?.name,
-          scheduleOwner(undefined, cls.coach)),
+        ...lesson(
+          cls.name,
+          trainingHoursOnDay(cls, weekday),
+          clsCourtIds,
+          clsCoachIds,
+          courtName,
+          scheduleOwner(undefined, cls.coach),
+        ),
         weekday,
-      })),
-  );
+        excludedDates,
+      }));
+  });
+  const overrides = ownOverrides
+    ? sessions.filter((session) => session.overridesRecurring && session.classId === classId)
+    : [];
+  const overrideDates = new Set(overrides.map((session) => dateToken(session.sessionDate)));
   const dated = [
     ...reservations,
     ...sessions.flatMap((session) => {
+      if (ownOverrides && session.overridesRecurring && session.classId === classId) return [];
       const weekday = session.sessionDate.getUTCDay();
       const hours = trainingHoursOnDay(range, weekday);
       // Attendance for the same weekly class represents that occurrence of the recurring slot.
@@ -513,19 +622,26 @@ async function readTrainingSchedule(
         'weekdays' in range &&
         classId !== undefined &&
         session.classId === classId &&
-        session.courtId === courtId &&
+        session.courtId !== null &&
+        targetCourtIds.includes(session.courtId) &&
         range.weekdays.includes(weekday) &&
         session.timeStart === hours.timeStart &&
         session.timeEnd === hours.timeEnd
       )
         return [];
+      const sessionCoachIds = Array.from(
+        new Set([
+          session.class.coachId,
+          ...(session.class.classCoaches ?? []).map((cc) => cc.coachId),
+        ]),
+      );
       return [
         {
           ...lesson(
             session.class.name,
             session,
-            session.courtId,
-            session.class.coachId,
+            [session.courtId],
+            sessionCoachIds,
             session.court?.name,
             scheduleOwner(undefined, session.class.coach),
           ),
@@ -539,8 +655,8 @@ async function readTrainingSchedule(
         ...lesson(
           trial.title,
           trialRange,
-          trial.courtId,
-          trial.coachId,
+          [trial.courtId],
+          [trial.coachId],
           trial.court?.name,
           scheduleOwner(trial.coachName, trial.coach),
           'trial',
@@ -549,7 +665,7 @@ async function readTrainingSchedule(
       };
     }),
   ];
-  return { recurring, dated };
+  return { recurring, dated, overrides, overrideDates };
 }
 
 function compareEntries(a: DatedEntry, b: DatedEntry) {
@@ -565,18 +681,18 @@ function uniqueEntries(entries: DatedEntry[]) {
 function occurrencesInWeek(
   recurring: Awaited<ReturnType<typeof readTrainingSchedule>>['recurring'],
   weekStart: Date,
+  nextWeek?: (entry: DatedEntry) => boolean,
 ) {
-  return recurring.map(
-    ({ weekday, ...entry }): DatedEntry => ({
-      ...entry,
-      date: dateToken(
-        new Date(
-          weekStart.getTime() +
-            ((weekday - weekStart.getUTCDay() + 7) % 7) * BUSINESS_DAY_MS,
-        ),
-      ),
-    }),
-  );
+  return recurring.flatMap(({ weekday, excludedDates, ...entry }) => {
+    let time = weekStart.getTime() + ((weekday - weekStart.getUTCDay() + 7) % 7) * BUSINESS_DAY_MS;
+    let occurrence = { ...entry, date: dateToken(new Date(time)) };
+    while (excludedDates.has(occurrence.date) || nextWeek?.(occurrence)) {
+      if (!nextWeek) return [];
+      time += 7 * BUSINESS_DAY_MS;
+      occurrence = { ...entry, date: dateToken(new Date(time)) };
+    }
+    return [occurrence];
+  });
 }
 
 function findTrainingConflicts(
@@ -599,6 +715,7 @@ function findTrainingConflicts(
 
   const firstDay = new Date(now.dateToken);
   const dated = schedule.dated.filter((entry) => {
+    if (schedule.overrideDates.has(entry.date)) return false;
     const weekday = new Date(entry.date).getUTCDay();
     const hours = trainingHoursOnDay(range, weekday);
     return (entry.date > now.dateToken ||
@@ -614,14 +731,10 @@ function findTrainingConflicts(
         range.weekdays.includes(entry.weekday) && overlaps(entry, trainingHoursOnDay(range, entry.weekday)),
     ),
     firstDay,
-  ).map((entry) =>
-    entry.date === now.dateToken &&
-    Math.min(minutes(entry.timeEnd), minutes(trainingHoursOnDay(range, firstDay.getUTCDay()).timeEnd)) <= now.minutes
-      ? {
-          ...entry,
-          date: dateToken(new Date(firstDay.getTime() + 7 * BUSINESS_DAY_MS)),
-        }
-      : entry,
+    (entry) => schedule.overrideDates.has(entry.date) || (
+      entry.date === now.dateToken &&
+      Math.min(minutes(entry.timeEnd), minutes(trainingHoursOnDay(range, firstDay.getUTCDay()).timeEnd)) <= now.minutes
+    ),
   );
   return uniqueEntries([...recurring, ...dated]);
 }
@@ -655,6 +768,11 @@ export async function getTrainingSchedulePreview(
     entries,
     conflicts,
     conflictCount: conflicts.length,
+    sessionOverrides: schedule.overrides
+      .map(({ sessionDate, timeStart, timeEnd, courtId, court }) => ({
+        date: dateToken(sessionDate), timeStart, timeEnd, courtId, courtName: court?.name,
+      }))
+      .filter(({ date }) => date >= dateToken(weekStart) && date < dateToken(weekEnd)),
   };
 }
 

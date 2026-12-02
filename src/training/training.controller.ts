@@ -38,6 +38,7 @@ import {
   StudentCheckoutSepayDto,
   TrainingSchedulePreviewDto,
   UpdateCoachDto,
+  UpdateClassSessionScheduleDto,
   UpdateEnrollmentDto,
   UpdatePackageDto,
   UpdateStudentDto,
@@ -294,6 +295,15 @@ export class TrainingController {
   }
 
   // ── Sessions, Attendance & Finalize ────────────────────────────────────────
+  @Put('classes/:id/sessions/schedule')
+  @Roles('admin')
+  updateClassSessionSchedule(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateClassSessionScheduleDto,
+  ) {
+    return this.trainingService.updateClassSessionSchedule(id, dto)
+  }
+
   @Get('classes/:id/sessions')
   @Roles('admin', 'coach')
   listClassSessions(

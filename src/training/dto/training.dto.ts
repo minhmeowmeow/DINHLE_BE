@@ -427,18 +427,32 @@ export class CreateTrainingClassDto {
   @Min(1)
   packageId?: number
 
+  @IsOptional()
   @IsString()
-  coachId: string
+  coachId?: string
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  coachIds?: string[]
 
   @Type(() => Number)
   @IsInt()
   @Min(1)
   branchId: number
 
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  courtId: number
+  courtId?: number
+
+  @IsOptional()
+  @IsArray()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  courtIds?: number[]
 
   @IsArray()
   @Type(() => Number)
@@ -485,8 +499,20 @@ export class TrainingSchedulePreviewDto {
   courtId: number
 
   @IsOptional()
+  @IsArray()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  courtIds?: number[]
+
+  @IsOptional()
   @IsUUID()
   coachId?: string
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  coachIds?: string[]
 
   @IsOptional()
   @Type(() => Number)
@@ -567,10 +593,22 @@ export class UpdateTrainingClassDto {
   coachId?: string
 
   @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  coachIds?: string[]
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   branchId?: number
+
+  @IsOptional()
+  @IsArray()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  courtIds?: number[]
 
   @ValidateIf((_object, value) => value !== undefined)
   @Type(() => Number)
@@ -644,6 +682,23 @@ export class UpdateEnrollmentDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   startDate?: string
+}
+
+export class UpdateClassSessionScheduleDto {
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  date: string
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  courtId: number
+
+  @Matches(/^\d{2}:\d{2}$/)
+  timeStart: string
+
+  @Matches(/^\d{2}:\d{2}$/)
+  timeEnd: string
 }
 
 export class OpenSessionDto {

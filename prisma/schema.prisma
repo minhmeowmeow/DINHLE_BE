@@ -129,6 +129,7 @@ model User {
   branch                      Branch?                     @relation(fields: [branchId], references: [id])
   studentProfile              StudentProfile?
   coachedClasses              TrainingClass[]             @relation("ClassCoach")
+  trainingClassCoachLinks     TrainingClassCoach[]        @relation("TrainingClassCoachUser")
   coachedTrialLessons         TrainingTrialLesson[]       @relation("TrialLessonCoach")
   sessionsTaken               ClassSession[]              @relation("SessionTakenBy")
   attendancesUpdated          Attendance[]                @relation("AttendanceUpdatedBy")
@@ -177,6 +178,7 @@ model Court {
   branch           Branch                    @relation(fields: [branchId], references: [id])
   reviews          Review[]
   trainingClasses  TrainingClass[]
+  trainingClassLinks TrainingClassCourt[]
   trainingSessions ClassSession[]
   trainingTrials   TrainingTrialLesson[]
 
@@ -1341,10 +1343,36 @@ model TrainingClass {
   sessions        ClassSession[]
   consultations   TrainingConsultation[]
   leaveRequests   StudentLeaveRequest[]
+  classCoaches    TrainingClassCoach[]
+  classCourts     TrainingClassCourt[]
 
   @@index([coachId], map: "idx_training_classes_coach")
   @@index([packageId], map: "idx_training_classes_package")
   @@map("training_classes")
+}
+
+model TrainingClassCoach {
+  classId   Int           @map("class_id")
+  coachId   String        @map("coach_id") @db.Uuid
+  createdAt DateTime      @default(now()) @map("created_at")
+  class     TrainingClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  coach     User          @relation("TrainingClassCoachUser", fields: [coachId], references: [id], onDelete: Cascade)
+
+  @@id([classId, coachId])
+  @@index([coachId], map: "idx_training_class_coaches_coach")
+  @@map("training_class_coaches")
+}
+
+model TrainingClassCourt {
+  classId   Int           @map("class_id")
+  courtId   Int           @map("court_id")
+  createdAt DateTime      @default(now()) @map("created_at")
+  class     TrainingClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  court     Court         @relation(fields: [courtId], references: [id], onDelete: Cascade)
+
+  @@id([classId, courtId])
+  @@index([courtId], map: "idx_training_class_courts_court")
+  @@map("training_class_courts")
 }
 
 enum TrainingConsultationStatus {
@@ -1442,6 +1470,7 @@ model ClassSession {
   timeStart          String             @map("time_start") @db.VarChar(5)
   timeEnd            String             @map("time_end") @db.VarChar(5)
   status             ClassSessionStatus @default(scheduled)
+  overridesRecurring Boolean            @default(false) @map("overrides_recurring")
   scheduledHeadcount Int                @default(0) @map("scheduled_headcount")
   approvedLeaveCount Int                @default(0) @map("approved_leave_count")
   effectiveHeadcount Int                @default(0) @map("effective_headcount")
