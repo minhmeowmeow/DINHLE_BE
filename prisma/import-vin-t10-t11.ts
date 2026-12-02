@@ -1119,9 +1119,16 @@ async function main() {
   }
 
   const allStudents = Array.from(studentMap.values()).filter(
-    (st) => (st.t10Row?.actualFee ?? 0) > 0 || (st.t11Row?.actualFee ?? 0) > 0,
+    (st) =>
+      (st.t10Row?.actualFee ?? 0) > 0 ||
+      (st.t11Row?.actualFee ?? 0) > 0 ||
+      (st.t10Row?.sessions ?? 0) > 0 ||
+      (st.t11Row?.sessions ?? 0) > 0 ||
+      (st.t10Row?.explicitDays.length ?? 0) > 0 ||
+      (st.t11Row?.explicitDays.length ?? 0) > 0 ||
+      (st.t11Row !== undefined && st.t11Row.colorStatus === null),
   );
-  console.log(`Students with actual tuition > 0đ (T10 or T11): ${allStudents.length}`);
+  console.log(`Students included (paid, attended, or active in T11): ${allStudents.length}`);
   let syntheticPhoneSeq = 1;
 
   // Prepare student metadata deterministically before DB writes
@@ -1345,15 +1352,29 @@ async function main() {
 
     for (const m of months) {
       const row = m.row;
-      if (!row || row.actualFee <= 0) continue;
+      if (!row) continue;
+      const effectiveSessions =
+        row.explicitDays.length > 0 ? row.explicitDays.length : row.sessions;
+      const hasActivity = row.actualFee > 0 || effectiveSessions > 0;
+      if (!hasActivity) continue;
+      const computedBaseFee =
+        row.baseFee > 0 ? row.baseFee : effectiveSessions * stRec.lockedPrice;
+      const computedActualFee =
+        row.actualFee > 0 ? row.actualFee : computedBaseFee;
+      const normalizedRow: ParsedExcelRow = {
+        ...row,
+        sessions: effectiveSessions,
+        baseFee: computedBaseFee,
+        actualFee: computedActualFee,
+      };
 
-      const enrList = mapStudentClasses(row.section, row.schedule || stRec.merged.schedule, stRec.merged.contact);
+      const enrList = mapStudentClasses(normalizedRow.section, normalizedRow.schedule || stRec.merged.schedule, stRec.merged.contact);
       const selectedDatePairs: Array<{ classCode: string; dateToken: string }> = [];
 
-      if (row.explicitDays.length > 0) {
+      if (normalizedRow.explicitDays.length > 0) {
         const primaryClassCode = enrList[0].classCode;
         const daysInMonth = new Date(Date.UTC(m.year, m.month, 0)).getUTCDate();
-        for (const day of row.explicitDays) {
+        for (const day of normalizedRow.explicitDays) {
           if (day >= 1 && day <= daysInMonth) {
             selectedDatePairs.push({
               classCode: primaryClassCode,
@@ -1361,7 +1382,7 @@ async function main() {
             });
           }
         }
-      } else if (row.sessions > 0) {
+      } else if (normalizedRow.sessions > 0) {
         // Generate regular dates across enrolled classes for that month
         const candidatePool: Array<{ classCode: string; dateToken: string }> = [];
         for (const enr of enrList) {
@@ -1369,8 +1390,8 @@ async function main() {
             m.year,
             m.month,
             enr.registeredWeekdays,
-            row.startDayFilter,
-            row.endDayFilter,
+            normalizedRow.startDayFilter,
+            normalizedRow.endDayFilter,
           );
           for (const dt of dates) {
             candidatePool.push({ classCode: enr.classCode, dateToken: dt });
@@ -1386,12 +1407,12 @@ async function main() {
           return true;
         });
 
-        for (const p of uniquePool.slice(0, row.sessions)) {
+        for (const p of uniquePool.slice(0, normalizedRow.sessions)) {
           selectedDatePairs.push(p);
         }
 
         // If row.sessions exceeds registered weekday occurrences (e.g. extra sessions), fill from full class schedule
-        if (selectedDatePairs.length < row.sessions) {
+        if (selectedDatePairs.length < normalizedRow.sessions) {
           const fallbackCls = classByCode.get(enrList[0].classCode)!;
           const allClassDates = getMonthDatesMatchingWeekdays(
             m.year,
@@ -1401,7 +1422,7 @@ async function main() {
             null,
           );
           for (const dt of allClassDates) {
-            if (selectedDatePairs.length >= row.sessions) break;
+            if (selectedDatePairs.length >= normalizedRow.sessions) break;
             if (!seenDt.has(dt)) {
               seenDt.add(dt);
               selectedDatePairs.push({ classCode: fallbackCls.code, dateToken: dt });
@@ -1412,8 +1433,8 @@ async function main() {
 
       const attDates = selectedDatePairs.map((p) => p.dateToken).sort();
       const unitAttAmount =
-        selectedDatePairs.length > 0 && row.actualFee > 0
-          ? Math.round(row.actualFee / selectedDatePairs.length)
+        selectedDatePairs.length > 0 && normalizedRow.actualFee > 0
+          ? Math.round(normalizedRow.actualFee / selectedDatePairs.length)
           : stRec.lockedPrice;
 
       for (const pair of selectedDatePairs) {
@@ -1423,22 +1444,15 @@ async function main() {
           studentId: stRec.userId,
           periodMonth: m.periodMonth,
           unitPrice: stRec.lockedPrice,
-          amount: row.actualFee > 0 ? unitAttAmount : 0,
+          amount: normalizedRow.actualFee > 0 ? unitAttAmount : 0,
         });
       }
 
-      if (row.sessions > 0 && (row.baseFee > 0 || row.actualFee > 0)) {
+      if (normalizedRow.sessions > 0 || normalizedRow.baseFee > 0 || normalizedRow.actualFee > 0) {
         plannedStatements.push({
           student: stRec,
           periodMonth: m.periodMonth,
-          row,
-          attendanceDates: attDates,
-        });
-      } else if (row.baseFee > 0 || row.actualFee > 0) {
-        plannedStatements.push({
-          student: stRec,
-          periodMonth: m.periodMonth,
-          row,
+          row: normalizedRow,
           attendanceDates: attDates,
         });
       }
