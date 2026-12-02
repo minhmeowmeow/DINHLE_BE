@@ -7,19 +7,26 @@ import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { ThrottleExceptionFilter } from './common/filters/throttle-exception.filter';
 import helmet from 'helmet';
 import compression from 'compression';
+import { json, urlencoded } from 'express';
 import { join } from 'path';
 import * as fs from 'fs';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
+  // Tin tưởng đúng 1 tầng Reverse Proxy (Heroku Router / Cloudflare / Vercel) để lấy IP thật chống DDoS
+  app.set('trust proxy', 1);
+
+  // Giới hạn kích thước body chống tấn công JSON Bomb / Memory Exhaustion
+  app.use(json({ limit: '512kb' }));
+  app.use(urlencoded({ extended: true, limit: '512kb' }));
+
   // ── Security Headers (Helmet) ─────────────────────────────
-  // Thêm 15+ HTTP security headers tự động:
-  // - X-Content-Type-Options: nosniff
-  // - X-Frame-Options: SAMEORIGIN
-  // - Strict-Transport-Security (HSTS)
-  // - Ẩn X-Powered-By header
-  app.use(helmet());
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
   app.use(compression({ threshold: 1024 }));
 
   // Đảm bảo thư mục uploads tồn tại
@@ -74,7 +81,7 @@ async function bootstrap() {
           if (
             !origin ||
             allowedOrigins.has(origin.replace(/\/$/, '')) ||
-            /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.vercel\.app$/i.test(origin)
+            /^https:\/\/(?:dinhle|badmintonhub)(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(origin)
           ) {
             callback(null, true);
           } else {
@@ -83,16 +90,20 @@ async function bootstrap() {
         }
       : true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Captcha-Token'],
     credentials: true,
   });
 
   app.setGlobalPrefix('api');
 
   const port = process.env.PORT || 3001;
-  await app.listen(port, '0.0.0.0');
+  const server = await app.listen(port, '0.0.0.0');
+  // Chống Slowloris / Connection Exhaustion DDoS
+  server.keepAliveTimeout = 5_000;
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
   console.log(`🚀 BadmintonHub API running on http://localhost:${port}/api and network interfaces`);
-  console.log(`🛡️  Security: Helmet enabled, Rate limiting active, CORS ${isProd ? 'production' : 'development'} mode`);
+  console.log(`🛡️  Security: Helmet, DDoS Shield, CAPTCHA Guard, Rate Limiting, CORS ${isProd ? 'production' : 'development'} mode`);
 }
 bootstrap();
 

@@ -1,7 +1,26 @@
 // src/products/products.service.ts
 import { Injectable, NotFoundException } from '@nestjs/common'
+import type { Prisma } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { QueryProductDto, CreateProductDto, UpdateProductDto } from './dto/product.dto'
+
+const productCardSelect = {
+  id: true,
+  sku: true,
+  name: true,
+  brand: true,
+  category: true,
+  price: true,
+  originalPrice: true,
+  rating: true,
+  reviewsCount: true,
+  image: true,
+  inStock: true,
+  badges: { select: { badge: true } },
+  images: { select: { url: true }, orderBy: { sortOrder: 'asc' }, take: 1 },
+} satisfies Prisma.ProductSelect
+
+type ProductCardRow = Prisma.ProductGetPayload<{ select: typeof productCardSelect }>
 
 @Injectable()
 export class ProductsService {
@@ -35,7 +54,7 @@ export class ProductsService {
       category, brand, search, gender,
       limit = 20, page = 1,
       sortBy = 'newest',
-      minPrice, maxPrice,
+      minPrice, maxPrice, view,
     } = query
 
     const where: any = this.storeWhere({ inStock: true })
@@ -56,25 +75,23 @@ export class ProductsService {
       sortBy === 'rating'     ? { rating: 'desc' } :
       { createdAt: 'desc' }
 
-    const [products, total] = await Promise.all([
-      this.prisma.product.findMany({
-        where,
-        orderBy,
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          badges:    { select: { badge: true } },
-          images: { select: { url: true }, orderBy: { sortOrder: 'asc' } },
-        },
-      }),
-      this.prisma.product.count({ where }),
-    ])
+    const listArgs = { where, orderBy, skip: (page - 1) * limit, take: limit }
+    const products = view === 'card'
+      ? this.prisma.product.findMany({ ...listArgs, select: productCardSelect }).then(rows => rows.map(this.transformCard))
+      : this.prisma.product.findMany({
+          ...listArgs,
+          include: {
+            badges: { select: { badge: true } },
+            images: { select: { url: true }, orderBy: { sortOrder: 'asc' } },
+          },
+        }).then(rows => rows.map(row => this.transform(row)))
+    const [data, total] = await Promise.all([products, this.prisma.product.count({ where })])
 
     // Trả về { success: true, data: [...], pagination: {...} }
     // Interceptor sẽ pass-through vì có `success` field
     return {
       success: true,
-      data: products.map(this.transform),
+      data,
       pagination: {
         page,
         total,
@@ -213,8 +230,7 @@ export class ProductsService {
     return { message: 'Đã xóa sản phẩm' }
   }
 
-  // snake_case output — FE's transformProduct() đọc các field này
-  private transform(raw: any) {
+  private transformCard(raw: ProductCardRow & { _count?: { reviews?: number } }) {
     return {
       id:             raw.id,
       sku:            raw.sku,
@@ -226,13 +242,20 @@ export class ProductsService {
       rating:         parseFloat(String(raw.rating || 0)),
       reviews_count:  raw.reviewsCount || raw._count?.reviews || 0,
       image:          raw.images?.[0]?.url || raw.image || null,
+      in_stock:       raw.inStock,
+      badges:         raw.badges?.map(b => b.badge) || [],
+    }
+  }
+
+  // snake_case output — FE's transformProduct() đọc các field này
+  private transform(raw: any) {
+    return {
+      ...this.transformCard(raw),
       images:         raw.images?.map((i: any) => i.url) || [],
       description:    raw.description || '',
       specs:          raw.specs || {},
       features:       raw.features || [],
-      in_stock:       raw.inStock,
       gender:         raw.gender,
-      badges:         raw.badges?.map((b: any) => b.badge) || [],
       supplier_name:  null,  // bổ sung sau nếu cần
     }
   }

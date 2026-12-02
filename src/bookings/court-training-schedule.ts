@@ -147,12 +147,28 @@ export async function getCourtTrainingRanges(
   date: Date,
   scope: CourtScope,
 ): Promise<CourtTrainingRange[]> {
+  const ranges = await getCourtTrainingRangesForDates(db, [date], scope);
+  return ranges.get(dateToken(date)) ?? [];
+}
+
+export async function getCourtTrainingRangesForDates(
+  db: Prisma.TransactionClient,
+  dates: Date[],
+  scope: CourtScope,
+): Promise<Map<string, CourtTrainingRange[]>> {
+  if (dates.length === 0) return new Map();
+  const [firstDate] = dates;
+  const lastDate = dates[dates.length - 1];
+  const oneDay = dates.length === 1;
+  const dateFilter = oneDay
+    ? firstDate
+    : { gte: firstDate, lt: new Date(lastDate.getTime() + BUSINESS_DAY_MS) };
   const court = {
     is: scope.courtId ? { id: scope.courtId } : { branchId: scope.branchId },
   };
   const today = new Date(getBusinessNowParts().dateToken);
   const [classes, sessions, trials] = await Promise.all([
-    date >= today
+    lastDate >= today
       ? db.trainingClass.findMany({
           where: {
             isActive: true,
@@ -167,20 +183,21 @@ export async function getCourtTrainingRanges(
             timeStart: true,
             timeEnd: true,
             sessions: {
-              where: { overridesRecurring: true, OR: [{ sessionDate: date }, { originalSessionDate: date }] },
-              select: { id: true },
-              take: 1,
+              where: { overridesRecurring: true, OR: [{ sessionDate: dateFilter }, { originalSessionDate: dateFilter }] },
+              select: { sessionDate: true, originalSessionDate: true },
+              take: oneDay ? 1 : undefined,
             },
           },
         })
       : [],
     db.classSession.findMany({
       where: {
-        sessionDate: date,
+        sessionDate: dateFilter,
         status: { not: 'cancelled' },
         court,
       },
       select: {
+        sessionDate: true,
         courtId: true,
         class: { select: { name: true } },
         timeStart: true,
@@ -192,42 +209,47 @@ export async function getCourtTrainingRanges(
         isPublished: true,
         deletedAt: null,
         court,
-        startsAt: trialStartDates(date),
+        startsAt: trialStartDates(dateFilter),
       },
       select: { courtId: true, title: true, startsAt: true, endsAt: true },
     }),
   ]);
 
-  return [
-    ...classes.flatMap((cls) => {
-      if (cls.sessions?.length || !meetsOn(cls.weekdays, date.getUTCDay())) return [];
-      const hours = trainingHoursOnDay(cls, date.getUTCDay());
-      const matchedCourtIds = new Set<number>();
-      if (cls.courtId !== null) {
-        if (!scope.courtId || cls.courtId === scope.courtId) matchedCourtIds.add(cls.courtId);
+  const ranges = new Map<string, CourtTrainingRange[]>(dates.map((date) => [dateToken(date), []]));
+  for (const cls of classes) {
+    const overrides = new Set((cls.sessions ?? []).flatMap(({ sessionDate, originalSessionDate }) =>
+      oneDay ? [dateToken(firstDate)] : [dateToken(sessionDate), ...(originalSessionDate ? [dateToken(originalSessionDate)] : [])],
+    ));
+    const matchedCourtIds = new Set<number>();
+    if (cls.courtId !== null && (!scope.courtId || cls.courtId === scope.courtId)) {
+      matchedCourtIds.add(cls.courtId);
+    }
+    for (const link of cls.classCourts ?? []) {
+      if (scope.courtId ? link.courtId === scope.courtId : link.court.branchId === scope.branchId) {
+        matchedCourtIds.add(link.courtId);
       }
-      for (const link of cls.classCourts ?? []) {
-        if (scope.courtId ? link.courtId === scope.courtId : link.court.branchId === scope.branchId) {
-          matchedCourtIds.add(link.courtId);
-        }
+    }
+    for (const date of dates) {
+      const key = dateToken(date);
+      const weekday = date.getUTCDay();
+      if (date < today || overrides.has(key) || !meetsOn(cls.weekdays, weekday)) continue;
+      const hours = trainingHoursOnDay(cls, weekday);
+      for (const courtId of matchedCourtIds) {
+        ranges.get(key)?.push({ courtId, className: cls.name, ...hours });
       }
-      return Array.from(matchedCourtIds).map((cid) => ({
-        courtId: cid,
-        className: cls.name,
-        ...hours,
-      }));
-    }),
-    ...sessions.flatMap(({ courtId, class: cls, timeStart, timeEnd }) =>
-      courtId !== null
-        ? [{ courtId, className: cls.name, timeStart, timeEnd }]
-        : [],
-    ),
-    ...trials.flatMap(({ courtId, title, startsAt, endsAt }) => {
-      if (courtId === null) return [];
-      const { timeStart, timeEnd } = getTrialScheduleRange(startsAt, endsAt);
-      return [{ courtId, className: title, timeStart, timeEnd }];
-    }),
-  ];
+    }
+  }
+  for (const { courtId, class: cls, sessionDate, timeStart, timeEnd } of sessions) {
+    if (courtId === null) continue;
+    const key = dateToken(oneDay ? firstDate : sessionDate);
+    ranges.get(key)?.push({ courtId, className: cls.name, timeStart, timeEnd });
+  }
+  for (const { courtId, title, startsAt, endsAt } of trials) {
+    if (courtId === null) continue;
+    const { date, timeStart, timeEnd } = getTrialScheduleRange(startsAt, endsAt);
+    ranges.get(dateToken(date))?.push({ courtId, className: title, timeStart, timeEnd });
+  }
+  return ranges;
 }
 
 export function trainingConflicts(

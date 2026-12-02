@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Put, Patch,
-  Body, Param, Query, ParseIntPipe,
+  Body, Param, Query, DefaultValuePipe, ParseIntPipe,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { CourtsService } from './courts.service';
@@ -44,6 +44,17 @@ export class CourtsController {
     @Query('date') date: string,
   ) {
     return this.courtsService.getSlots(id, date);
+  }
+
+  @Public()
+  @Throttle({ default: { ttl: 1000, limit: 50 } })
+  @Get(':id/slots/range')
+  getSlotsRange(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('startDate') startDate: string,
+    @Query('days', new DefaultValuePipe(7), ParseIntPipe) days: number,
+  ) {
+    return this.courtsService.getSlotsRange(id, startDate, days);
   }
 
   // GET /api/courts/:id/reviews  (Public)

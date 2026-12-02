@@ -14,13 +14,17 @@ import { UpdateBookingStatusDto } from 'src/bookings/dto/booking.dto';
 import {
   COURT_OPEN_HOUR,
   COURT_CLOSE_HOUR,
+  addDays,
   expireStaleBookingHolds,
-  isSlotStartInPast,
   normalizeDate,
 } from '../bookings/booking.helpers';
-import { getCourtReservations, getCourtTrainingRanges, trainingOverlapsHour } from '../bookings/court-training-schedule';
+import { getCourtReservations, getCourtTrainingRangesForDates, trainingOverlapsHour } from '../bookings/court-training-schedule';
+import { getBusinessNowParts } from '../common/business-time';
 
 const courtBranchSelect = { id: true, name: true, address: true, lat: true, lng: true, mapUrl: true } as const;
+const courtHours = Array.from({ length: COURT_CLOSE_HOUR - COURT_OPEN_HOUR }, (_, offset) => {
+  return `${String(COURT_OPEN_HOUR + offset).padStart(2, '0')}:00`;
+});
 
 @Injectable()
 export class CourtsService {
@@ -120,43 +124,66 @@ export class CourtsService {
   // Lấy danh sách slot theo ngày (trống/đã đặt)
   // ─────────────────────────────────────────────
   async getSlots(courtId: number, date: string) {
+    const slotDate = normalizeDate(date);
+    const slots = await this.readSlots(courtId, [slotDate]);
+    return slots[slotDate.toISOString().slice(0, 10)];
+  }
+
+  async getSlotsRange(courtId: number, startDate: string, days: number) {
+    if (!Number.isInteger(days) || days < 1 || days > 7) {
+      throw new BadRequestException('Số ngày phải từ 1 đến 7');
+    }
+    const firstDate = normalizeDate(startDate);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || Number.isNaN(firstDate.getTime()) ||
+        firstDate.toISOString().slice(0, 10) !== startDate) {
+      throw new BadRequestException('Ngày bắt đầu phải đúng định dạng YYYY-MM-DD');
+    }
+    return this.readSlots(courtId, Array.from({ length: days }, (_, offset) => addDays(firstDate, offset)));
+  }
+
+  private async readSlots(courtId: number, dates: Date[]) {
     await expireStaleBookingHolds(this.prisma);
 
     const court = await this.prisma.court.findUnique({
       where: { id: courtId, archivedAt: null },
-      select: { price: true, hours: true, available: true },
+      select: { price: true, available: true },
     });
     if (!court) throw new NotFoundException(`Sân #${courtId} không tồn tại`);
     if (!court.available) throw new BadRequestException('Sân hiện đang đóng cửa');
 
-    // Tạo tất cả slot từ 06:00 → 21:00
-    const allSlots = Array.from({ length: COURT_CLOSE_HOUR - COURT_OPEN_HOUR }, (_, i) => {
-      const h = i + COURT_OPEN_HOUR;
-      return `${String(h).padStart(2, '0')}:00`;
-    });
-
-    // Slot đã bị đặt/giữ trong ngày
-    const slotDate = normalizeDate(date);
+    const [firstDate] = dates;
+    const slotDate = dates.length === 1 ? firstDate : { gte: firstDate, lt: addDays(firstDate, dates.length) };
     const [bookedSlots, training, reservations] = await Promise.all([
       this.prisma.courtSlot.findMany({
         where: {
           courtId, slotDate, status: { in: ['booked', 'hold'] },
           OR: [{ bookingId: null }, { booking: { is: { status: { not: 'cancelled' } } } }],
         },
-        select: { time: true, status: true },
+        select: { slotDate: true, time: true, status: true },
       }),
-      getCourtTrainingRanges(this.prisma, slotDate, { courtId }),
+      getCourtTrainingRangesForDates(this.prisma, dates, { courtId }),
       getCourtReservations(this.prisma, courtId, slotDate),
     ]);
-    const bookedMap = new Map(bookedSlots.map((s) => [s.time, s.status]));
-    return allSlots.map((time) => {
-      const reservation = reservations.find((entry) => trainingOverlapsHour(entry, time));
-      const reservationStatus = reservation ? (reservation.kind === 'hold' ? 'hold' : 'booked') : undefined;
-      const status = training.some((range) => trainingOverlapsHour(range, time))
-        ? 'training'
-        : bookedMap.get(time) ?? reservationStatus ?? (isSlotStartInPast(slotDate, time) ? 'past' : 'available');
-      return { time, available: status === 'available', status, price: Number(court.price) };
-    });
+    const now = getBusinessNowParts();
+    const price = Number(court.price);
+    return Object.fromEntries(dates.map((date) => {
+      const key = date.toISOString().slice(0, 10);
+      const dailyTraining = training.get(key) ?? [];
+      const dailyReservations = reservations.filter((entry) => entry.date === key);
+      const bookedMap = new Map(bookedSlots
+        .filter((slot) => dates.length === 1 || slot.slotDate.getTime() === date.getTime())
+        .map((slot) => [slot.time, slot.status]));
+      const slots = courtHours.map((time) => {
+        const reservation = dailyReservations.find((entry) => trainingOverlapsHour(entry, time));
+        const reservationStatus = reservation ? (reservation.kind === 'hold' ? 'hold' : 'booked') : undefined;
+        const past = key < now.dateToken || (key === now.dateToken && Number(time.slice(0, 2)) * 60 <= now.minutes);
+        const status = dailyTraining.some((range) => trainingOverlapsHour(range, time))
+          ? 'training'
+          : bookedMap.get(time) ?? reservationStatus ?? (past ? 'past' : 'available');
+        return { time, available: status === 'available', status, price };
+      });
+      return [key, slots];
+    }));
   }
 
   // ─────────────────────────────────────────────

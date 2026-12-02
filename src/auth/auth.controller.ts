@@ -1,9 +1,10 @@
 import {
   Controller, Post, Get, Put, Body, Header, Param, ParseUUIDPipe,
-  StreamableFile, UploadedFile, UseInterceptors,
+  StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
+import { CaptchaAction, CaptchaGuard } from '../security/captcha.guard';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -30,17 +31,21 @@ class ResetPasswordDto {
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  // POST /api/auth/register  (public)
+  // POST /api/auth/register  (public + CAPTCHA)
   @Public()
+  @UseGuards(CaptchaGuard)
+  @CaptchaAction('register')
   @Throttle({ default: { ttl: 60000, limit: 3 } })  // 3 req / 60s — chống spam tạo tài khoản
   @Post('register')
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
 
-  // POST /api/auth/login  (public)
+  // POST /api/auth/login  (public + CAPTCHA)
   // FE gửi { username, password, portal }, trả về { token, user (snake_case) }
   @Public()
+  @UseGuards(CaptchaGuard)
+  @CaptchaAction('login')
   @Throttle({ default: { ttl: 60000, limit: 5 } })  // 5 req / 60s — chống brute-force mật khẩu
   @Post('login')
   login(@Body() dto: LoginDto) {
@@ -92,9 +97,11 @@ export class AuthController {
     return this.authService.changePassword(user.id, dto.current_password, dto.new_password);
   }
 
-  // POST /api/auth/forgot-password  (public)
+  // POST /api/auth/forgot-password  (public + CAPTCHA)
   // FE gửi { phone } → BE gửi OTP qua email
   @Public()
+  @UseGuards(CaptchaGuard)
+  @CaptchaAction('forgot_password')
   @Throttle({ default: { ttl: 300000, limit: 3 } })  // 3 req / 5 phút — chống spam OTP
   @Post('forgot-password')
   forgotPassword(@Body() dto: ForgotPasswordDto) {

@@ -2,11 +2,15 @@
 // src/products/dto/product.dto.ts
 // ═══════════════════════════════════════════════════════════════
 import {
-  IsString, IsNumber, IsOptional, IsBoolean, Min, IsNotEmpty, IsArray,
+  IsString, IsNumber, IsOptional, IsBoolean, Min, IsNotEmpty, IsArray, IsIn,
 } from 'class-validator'
 import { Transform, Type } from 'class-transformer'
 
 export class QueryProductDto {
+  @IsOptional()
+  @IsIn(['card'])
+  view?: 'card'
+
   @IsOptional()
   @IsString()
   category?: string

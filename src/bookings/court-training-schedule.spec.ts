@@ -56,6 +56,60 @@ describe('training reservations on the court schedule', () => {
     }));
   });
 
+  it('reads a week in one pass and resolves bookings and training on their own dates', async () => {
+    const nextDay = new Date('2099-03-15');
+    const lastDay = new Date('2099-03-20');
+    db.trainingClass.findMany.mockResolvedValue([{
+      ...weekly,
+      weekdays: [day.getUTCDay(), lastDay.getUTCDay()],
+      sessions: [{ sessionDate: nextDay, originalSessionDate: day }],
+    }]);
+    db.classSession.findMany.mockResolvedValue([{
+      courtId: court.id, sessionDate: nextDay, class: { name: weekly.name },
+      timeStart: '19:30', timeEnd: '20:30',
+    }]);
+    db.trainingTrialLesson.findMany.mockResolvedValue([{
+      courtId: court.id, title: 'Học thử',
+      startsAt: new Date('2099-03-16T08:30:00+07:00'),
+      endsAt: new Date('2099-03-16T09:30:00+07:00'),
+    }]);
+    db.courtSlot.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { slotDate: day, time: '17:00', status: 'booked' },
+    ]);
+    db.booking.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { bookingDate: day, timeStart: '10:30', timeEnd: '11:30', status: 'pending' },
+    ]);
+    db.fixedScheduleOccurrence.findMany.mockResolvedValue([
+      { occurrenceDate: nextDay, timeStart: '20:00', timeEnd: '22:00' },
+    ]);
+
+    const slots = await new CourtsService(db).getSlotsRange(court.id, '2099-03-14', 7);
+    const status = (date: string, time: string) => slots[date].find((slot) => slot.time === time)?.status;
+    expect(Object.keys(slots)).toHaveLength(7);
+    expect(status('2099-03-14', '10:00')).toBe('hold');
+    expect(status('2099-03-14', '17:00')).toBe('booked');
+    expect(status('2099-03-14', '18:00')).toBe('available');
+    expect(status('2099-03-15', '10:00')).toBe('available');
+    expect(status('2099-03-15', '20:00')).toBe('training');
+    expect(status('2099-03-15', '21:00')).toBe('booked');
+    expect(status('2099-03-16', '08:00')).toBe('training');
+    expect(status('2099-03-20', '17:00')).toBe('training');
+    expect(db.court.findUnique).toHaveBeenCalledTimes(1);
+    expect(db.courtSlot.findMany).toHaveBeenCalledTimes(3);
+    expect(db.booking.findMany).toHaveBeenCalledTimes(2);
+    expect(db.fixedScheduleOccurrence.findMany).toHaveBeenCalledTimes(1);
+    expect(db.trainingClass.findMany).toHaveBeenCalledTimes(1);
+    expect(db.classSession.findMany).toHaveBeenCalledTimes(1);
+    expect(db.trainingTrialLesson.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid date ranges before reading availability', async () => {
+    const service = new CourtsService(db);
+    await expect(service.getSlotsRange(court.id, '2099-02-30', 7)).rejects.toThrow('YYYY-MM-DD');
+    await expect(service.getSlotsRange(court.id, '2099-03-14', 8)).rejects.toThrow('1 đến 7');
+    expect(db.court.findUnique).not.toHaveBeenCalled();
+  });
+
   it('releases the original court and reserves the replacement court for only the changed date', async () => {
     const nextWeek = new Date('2099-03-21');
     const moved = {

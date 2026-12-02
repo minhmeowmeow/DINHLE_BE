@@ -33,13 +33,15 @@ import { SalesOrdersModule } from './sales-orders/sales-orders.module';
 import { CommunityModule } from './community/community.module';
 import { AiModule } from './ai/ai.module';
 import { TrainingModule } from './training/training.module';
+import { SecurityModule } from './security/security.module';
 
 
 @Module({
   imports: [
             ConfigModule.forRoot({ isGlobal: true }),
-            // Rate Limiting: tối đa 60 requests / 1 giây mỗi IP (đủ cho load song song dashboard/admin mà vẫn chống spam)
+            // Rate Limiting: tối đa 60 requests / 1 giây mỗi IP + DdosShieldMiddleware chống flood/scanner
             ThrottlerModule.forRoot([{ ttl: 1000, limit: 60 }]),
+            SecurityModule,
             PrismaModule,
             AuthModule,
             BranchesModule,

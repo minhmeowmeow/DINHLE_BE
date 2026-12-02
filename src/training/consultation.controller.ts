@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common'
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common'
 import { Throttle } from '@nestjs/throttler'
 import { Public, Roles } from '../auth/decorators'
+import { CaptchaAction, CaptchaGuard } from '../security/captcha.guard'
 import { ConsultationService } from './consultation.service'
 import { ConsultationQueryDto, CreateConsultationDto, UpdateConsultationDto } from './dto/consultation.dto'
 
@@ -13,6 +14,8 @@ export class ConsultationController {
   catalog() { return this.consultations.getCatalog() }
 
   @Public()
+  @UseGuards(CaptchaGuard)
+  @CaptchaAction('consultation')
   @Throttle({ default: { ttl: 60000, limit: 3 } })
   @Post('consultations')
   create(@Body() dto: CreateConsultationDto, @Req() request: any) { return this.consultations.create(dto, request?.user) }
