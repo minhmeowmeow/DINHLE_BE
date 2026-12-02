@@ -1320,6 +1320,38 @@ export class TrainingService {
         }
       }
 
+      if (priceChanged) {
+        const unpaidStatements = await tx.tuitionStatement.findMany({
+          where: { studentId, status: 'issued' },
+          include: { invoice: true },
+        })
+        for (const st of unpaidStatements) {
+          const billableBase = Math.max(0, st.scheduledSessions - st.reservedDeductedCount)
+          const newBaseTuition = billableBase * nextPrice
+          const newExtraAmount = st.extraSessionsCount * nextPrice
+          const creditApplied = this.toNumber(st.tuitionCreditApplied)
+          const newTotal = Math.max(0, newBaseTuition + newExtraAmount - creditApplied)
+          await tx.tuitionStatement.update({
+            where: { id: st.id },
+            data: {
+              unitPriceSnapshot: nextPrice,
+              baseTuitionAmount: newBaseTuition,
+              extraSessionsAmount: newExtraAmount,
+              totalAmount: newTotal,
+            },
+          })
+          if (st.invoice && st.invoice.status === 'unpaid') {
+            await tx.invoice.update({
+              where: { id: st.invoice.id },
+              data: {
+                subtotalSnapshot: newBaseTuition + newExtraAmount,
+                totalSnapshot: newTotal,
+              },
+            })
+          }
+        }
+      }
+
       if (priceChanged || sessionsChanged || modeChanged || renewingPrivate) {
         await tx.studentPriceHistory.create({
           data: {
@@ -4723,6 +4755,9 @@ export class TrainingService {
 
   async addBillingExtraSessions(dto: AddBillingExtraSessionsDto) {
     const { month, studentId, extraSessions } = dto
+    if (extraSessions === 0) {
+      throw new BadRequestException('Số buổi điều chỉnh phải khác 0')
+    }
     this.monthDateRange(month)
 
     const student = await this.prisma.studentProfile.findUnique({
@@ -4740,9 +4775,10 @@ export class TrainingService {
     if (unitPrice <= 0) {
       throw new BadRequestException('Học viên chưa có đơn giá gói hợp lệ')
     }
-    const addedAmount = extraSessions * unitPrice
+    const deltaAmount = extraSessions * unitPrice
     const customNote = dto.note?.trim()
-    const additionLabel = `+${extraSessions} buổi phát sinh (${unitPrice.toLocaleString('vi-VN')}đ/buổi = ${addedAmount.toLocaleString('vi-VN')}đ)${customNote ? ` - ${customNote}` : ''}`
+    const sign = extraSessions > 0 ? '+' : ''
+    const additionLabel = `${sign}${extraSessions} buổi (${unitPrice.toLocaleString('vi-VN')}đ/buổi = ${sign}${deltaAmount.toLocaleString('vi-VN')}đ)${customNote ? ` - ${customNote}` : ''}`
 
     const existing = await this.prisma.tuitionStatement.findFirst({
       where: {
@@ -4754,19 +4790,41 @@ export class TrainingService {
     })
 
     if (existing) {
-      const nextNote = [existing.note, additionLabel].filter(Boolean).join(' | ')
-      const updated = await this.prisma.$transaction(async (tx) => {
-        const nextTotal = this.toNumber(existing.totalAmount) + addedAmount
-        const nextExtraCount = existing.extraSessionsCount + extraSessions
-        const nextExtraAmount = this.toNumber(existing.extraSessionsAmount) + addedAmount
+      let nextScheduled = existing.scheduledSessions
+      let nextExtraCount = existing.extraSessionsCount
 
+      if (extraSessions > 0) {
+        nextExtraCount = existing.extraSessionsCount + extraSessions
+      } else {
+        const absRemove = Math.abs(extraSessions)
+        const removeFromExtra = Math.min(existing.extraSessionsCount, absRemove)
+        const remainingToRemove = absRemove - removeFromExtra
+        nextExtraCount = existing.extraSessionsCount - removeFromExtra
+        nextScheduled = Math.max(existing.reservedDeductedCount, existing.scheduledSessions - remainingToRemove)
+        if (nextScheduled === existing.scheduledSessions && nextExtraCount === existing.extraSessionsCount) {
+          throw new BadRequestException('Số buổi tính tiền hiện tại đã bằng 0, không thể trừ thêm')
+        }
+      }
+
+      const billableBase = Math.max(0, nextScheduled - existing.reservedDeductedCount)
+      const nextBaseTuition = billableBase * unitPrice
+      const nextExtraAmount = nextExtraCount * unitPrice
+      const creditApplied = this.toNumber(existing.tuitionCreditApplied)
+      const nextTotal = Math.max(0, nextBaseTuition + nextExtraAmount - creditApplied)
+      const nextStatus = existing.status === 'paid' && extraSessions > 0 ? 'issued' : existing.status
+      const nextNote = [existing.note, additionLabel].filter(Boolean).join(' | ')
+
+      const updated = await this.prisma.$transaction(async (tx) => {
         const st = await tx.tuitionStatement.update({
           where: { id: existing.id },
           data: {
+            scheduledSessions: nextScheduled,
             extraSessionsCount: nextExtraCount,
             extraSessionsAmount: nextExtraAmount,
+            baseTuitionAmount: nextBaseTuition,
+            unitPriceSnapshot: unitPrice,
             totalAmount: nextTotal,
-            status: 'issued',
+            status: nextStatus,
             note: nextNote,
           },
           include: {
@@ -4780,18 +4838,18 @@ export class TrainingService {
           await tx.invoice.update({
             where: { id: existing.invoice.id },
             data: {
-              subtotalSnapshot: { increment: addedAmount },
-              totalSnapshot: { increment: addedAmount },
-              status: 'unpaid',
+              subtotalSnapshot: nextBaseTuition + nextExtraAmount,
+              totalSnapshot: nextTotal,
+              ...(nextStatus === 'issued' ? { status: 'unpaid' } : {}),
             },
           })
           await tx.invoiceItem.create({
             data: {
               invoiceId: existing.invoice.id,
-              description: `Buổi phát sinh ${month} (+${extraSessions} buổi × ${unitPrice.toLocaleString('vi-VN')}đ)`.slice(0, 255),
-              quantity: extraSessions,
+              description: `Điều chỉnh buổi ${month} (${sign}${extraSessions} buổi × ${unitPrice.toLocaleString('vi-VN')}đ)`.slice(0, 255),
+              quantity: Math.abs(extraSessions),
               unitPriceSnapshot: unitPrice,
-              lineTotalSnapshot: addedAmount,
+              lineTotalSnapshot: deltaAmount,
             },
           })
         }
@@ -4800,12 +4858,27 @@ export class TrainingService {
       })
 
       return {
-        message: `Đã cộng thêm ${extraSessions} buổi phát sinh (${addedAmount.toLocaleString('vi-VN')}đ) vào bảng học phí ${month}`,
+        message: `Đã điều chỉnh ${sign}${extraSessions} buổi (đơn giá ${unitPrice.toLocaleString('vi-VN')}đ/buổi) — Tổng mới: ${nextTotal.toLocaleString('vi-VN')}đ`,
         addedSessions: extraSessions,
         unitPrice,
-        addedAmount,
+        addedAmount: deltaAmount,
         statement: this.mapStatement(updated),
       }
+    }
+
+    if (extraSessions < 0) {
+      // Chưa có bảng chốt -> chốt trước rồi trừ buổi
+      await this.generateStatements(
+        { month, studentIds: [studentId], applyReservedCredits: false },
+        false,
+      )
+      const generated = await this.prisma.tuitionStatement.findFirst({
+        where: { studentId, periodMonth: month, status: { not: 'cancelled' } },
+      })
+      if (!generated) {
+        throw new BadRequestException('Học viên chưa có buổi học nào trong tháng này để trừ')
+      }
+      return this.addBillingExtraSessions(dto)
     }
 
     // Chưa có bảng chốt trong tháng -> tạo bảng chốt cho học viên này rồi cộng luôn buổi phát sinh
@@ -4847,11 +4920,11 @@ export class TrainingService {
           makeupCount: 0,
           absentCount: 0,
           extraSessionsCount: extraSessions,
-          extraSessionsAmount: addedAmount,
+          extraSessionsAmount: deltaAmount,
           reservedDeductedCount: 0,
           baseTuitionAmount: 0,
           unitPriceSnapshot: unitPrice,
-          totalAmount: addedAmount,
+          totalAmount: deltaAmount,
           status: 'issued',
           note: additionLabel,
           issuedAt: new Date(),
@@ -4868,8 +4941,8 @@ export class TrainingService {
           tuitionStatementId: st.id,
           customerName: student.user.fullName.slice(0, 100),
           customerPhone: (student.guardianPhone || student.user.phone).slice(0, 15),
-          subtotalSnapshot: addedAmount,
-          totalSnapshot: addedAmount,
+          subtotalSnapshot: deltaAmount,
+          totalSnapshot: deltaAmount,
           paymentMethod: 'transfer',
           status: 'unpaid',
         },
@@ -4880,17 +4953,17 @@ export class TrainingService {
           description: `Buổi phát sinh ${month} (+${extraSessions} buổi × ${unitPrice.toLocaleString('vi-VN')}đ)`.slice(0, 255),
           quantity: extraSessions,
           unitPriceSnapshot: unitPrice,
-          lineTotalSnapshot: addedAmount,
+          lineTotalSnapshot: deltaAmount,
         },
       })
       return st
     })
 
     return {
-      message: `Đã tạo bảng học phí ${month} với ${extraSessions} buổi phát sinh (${addedAmount.toLocaleString('vi-VN')}đ)`,
+      message: `Đã tạo bảng học phí ${month} với ${extraSessions} buổi phát sinh (${deltaAmount.toLocaleString('vi-VN')}đ)`,
       addedSessions: extraSessions,
       unitPrice,
-      addedAmount,
+      addedAmount: deltaAmount,
       statement: this.mapStatement(created),
     }
   }

@@ -853,8 +853,8 @@ export class AddBillingExtraSessionsDto {
 
   @Type(() => Number)
   @IsInt()
-  @Min(1, { message: 'Số buổi phát sinh phải từ 1 trở lên' })
-  @Max(31, { message: 'Số buổi phát sinh tối đa 31 buổi mỗi lần cộng' })
+  @Min(-31, { message: 'Số buổi điều chỉnh tối thiểu là -31' })
+  @Max(31, { message: 'Số buổi điều chỉnh tối đa là +31' })
   extraSessions: number
 
   @IsOptional()
