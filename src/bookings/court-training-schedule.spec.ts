@@ -2,7 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { CourtsService } from '../courts/courts.service';
 import { checkSlotConflict } from './booking.helpers';
 import { BookingsService } from './bookings.service';
-import { assertTrainingScheduleAvailable, getCourtReservations, getTrainingSchedulePreview } from './court-training-schedule';
+import { assertTrainingScheduleAvailable, getCourtReservations, getCourtTrainingRanges, getTrainingSchedulePreview } from './court-training-schedule';
 import { FixedScheduleCycle, OccurrenceAction, PaymentMethod } from './dto/booking.dto';
 import { FixedScheduleService } from './fixed-schedule.service';
 
@@ -46,8 +46,72 @@ describe('training reservations on the court schedule', () => {
       },
     });
     expect(db.trainingClass.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
-      where: { isActive: true, court: { is: { branchId: 3 } } },
+      where: {
+        isActive: true,
+        OR: [
+          { court: { is: { branchId: 3 } } },
+          { classCourts: { some: { court: { is: { branchId: 3 } } } } },
+        ],
+      },
     }));
+  });
+
+  it('releases the original court and reserves the replacement court for only the changed date', async () => {
+    const nextWeek = new Date('2099-03-21');
+    const moved = {
+      classId: 10, sessionDate: day, courtId: 32, overridesRecurring: true,
+      timeStart: '20:00', timeEnd: '21:30', class: { name: weekly.name, coachId: 'coach-1' },
+      court: { name: 'Sân 4' },
+    };
+    db.trainingClass.findMany.mockResolvedValueOnce([{ ...weekly, sessions: [{ id: 'moved' }] }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([weekly]);
+    db.classSession.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([moved]);
+    await expect(getCourtTrainingRanges(db, day, { courtId: court.id })).resolves.toEqual([]);
+    await expect(getCourtTrainingRanges(db, day, { courtId: moved.courtId })).resolves.toEqual([
+      { courtId: moved.courtId, className: weekly.name, timeStart: '20:00', timeEnd: '21:30' },
+    ]);
+    await expect(getCourtTrainingRanges(db, nextWeek, { courtId: court.id })).resolves.toEqual([
+      { courtId: court.id, className: weekly.name, timeStart: '17:30', timeEnd: '19:00' },
+    ]);
+
+    db.trainingClass.findMany.mockResolvedValue([{ ...weekly, sessions: [{ sessionDate: day }] }]);
+    const original = { date: day, timeStart: weekly.timeStart, timeEnd: weekly.timeEnd };
+    await expect(getTrainingSchedulePreview(db, { courtId: court.id }, original, day))
+      .resolves.toMatchObject({ entries: [], conflicts: [] });
+    db.trainingClass.findMany.mockResolvedValue([]);
+    db.classSession.findMany.mockResolvedValue([moved]);
+    await expect(getTrainingSchedulePreview(db, { courtId: court.id, classId: 10 }, weekly, day))
+      .resolves.toMatchObject({
+        conflicts: [],
+        sessionOverrides: [{ date: '2099-03-14', courtId: moved.courtId, courtName: 'Sân 4', timeStart: '20:00' }],
+      });
+  });
+
+  it('suppresses a moved or cancelled recurring date on all courts and displays the change in the class preview', async () => {
+    const nextDay = new Date('2099-03-15');
+    const change = {
+      classId: 10, sessionDate: nextDay, originalSessionDate: day, overridesRecurring: true, status: 'scheduled',
+      courtId: 32, court: { name: 'Sân 4' }, timeStart: '16:00', timeEnd: '18:00', class: { name: weekly.name, coachId: 'coach-1' },
+    };
+    db.trainingClass.findMany.mockResolvedValue([{ ...weekly, sessions: [change] }]);
+    const original = { date: day, timeStart: weekly.timeStart, timeEnd: weekly.timeEnd };
+    await expect(getTrainingSchedulePreview(db, { courtId: court.id }, original, day))
+      .resolves.toMatchObject({ entries: [], conflicts: [] });
+
+    db.trainingClass.findMany.mockResolvedValue([]);
+    db.classSession.findMany.mockResolvedValue([change]);
+    await expect(getTrainingSchedulePreview(db, { courtId: court.id, classId: 10 }, weekly, day))
+      .resolves.toMatchObject({ sessionOverrides: [
+        { date: '2099-03-15', status: 'scheduled', courtName: 'Sân 4' },
+        { date: '2099-03-14', status: 'moved', movedTo: '2099-03-15' },
+      ] });
+    db.classSession.findMany.mockResolvedValue([{ ...change, status: 'cancelled' }]);
+    await expect(getTrainingSchedulePreview(db, { courtId: 32, classId: 10 }, weekly, day))
+      .resolves.toMatchObject({
+        entries: [], conflicts: [],
+        sessionOverrides: [{ date: '2099-03-15', status: 'cancelled' }, { date: '2099-03-14', status: 'cancelled' }],
+      });
   });
 
   it('includes a booked training session on a day outside its regular schedule', async () => {
