@@ -256,11 +256,17 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
     const baseUrl = (
       this.config.get<string>('OPENAI_BASE_URL') || 'https://api.openai.com/v1'
     ).replace(/\/+$/, '');
+    const actorAuthorization = this.config.get<string>(
+      'OPENAI_ACTOR_AUTHORIZATION',
+    );
     const response = await fetch(`${baseUrl}/responses`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
+        ...(actorAuthorization
+          ? { 'x-openai-actor-authorization': actorAuthorization }
+          : {}),
       },
       body: JSON.stringify({
         model,
