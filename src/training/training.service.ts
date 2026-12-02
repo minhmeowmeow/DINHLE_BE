@@ -19,6 +19,7 @@ import {
   AddBillingExtraSessionsDto,
   CancelLeaveRequestDto,
   CancelStatementDto,
+  ClassSessionSlotDto,
   CreateCoachDto,
   CreateLeaveRequestDto,
   CreatePackageDto,
@@ -46,10 +47,19 @@ const DEFAULT_MONTHLY_SESSION_PRICE = 150000
 const DEFAULT_EXTRA_SESSION_FEE = 150000
 const DEFAULT_PRIVATE_SESSION_PRICE = 300000
 const cancelledSessionSelect = { sessionDate: true, originalSessionDate: true } as const
+const makeupOriginSelect = { select: cancelledSessionSelect } as const
+
+function registrationDate(session?: {
+  originalSessionDate?: Date | null
+  makeupForSession?: { originalSessionDate: Date | null; sessionDate: Date } | null
+} | null) {
+  return session?.makeupForSession?.originalSessionDate ?? session?.makeupForSession?.sessionDate ?? session?.originalSessionDate
+}
 
 const cancelledSessionsIn = (gte: Date, lt: Date): Prisma.ClassSessionWhereInput => ({
   overridesRecurring: true,
   status: 'cancelled',
+  makeupForSessionId: null,
   OR: [{ sessionDate: { gte, lt } }, { originalSessionDate: { gte, lt } }],
 })
 
@@ -410,6 +420,7 @@ export class TrainingService {
     if (!court || court.branchId !== branchId) {
       throw new BadRequestException('Vui lòng chọn sân tập thuộc cơ sở đã chọn')
     }
+    return court
   }
 
   private async generateStudentCode(
@@ -1751,7 +1762,7 @@ export class TrainingService {
           ],
           ...(user.role === 'coach' ? { class: this.coachClassWhere(user.id) } : {}),
         },
-        include: { attendances: true, court: { select: { name: true } } },
+        include: { attendances: true, court: { select: { name: true } }, makeupForSession: makeupOriginSelect },
       }),
       this.prisma.studentLeaveRequest.findMany({
         where: {
@@ -1796,7 +1807,7 @@ export class TrainingService {
           const unavailable = Boolean(moved) || cancelled
           const sess = override ?? daySessions.find((s) => s.classId === cls.id && s.status !== 'cancelled')
           const { timeStart, timeEnd } = sess ?? trainingHoursOnDay(cls, wd.weekday)
-          const hc = this.computeClassHeadcountForDate(cls, wd.date, approvedSet, sess?.originalSessionDate)
+          const hc = this.computeClassHeadcountForDate(cls, wd.date, approvedSet, registrationDate(sess))
           const gate = this.evaluateSessionTimeGate(wd.date, timeStart, timeEnd, user.role)
           const isFinalized = Boolean(sess?.finalizedAt || sess?.status === 'completed')
           const isOpen = sess && (!override || sess.takenAt || sess.attendances.length > 0)
@@ -2107,7 +2118,10 @@ export class TrainingService {
           ],
         },
         orderBy: [{ overridesRecurring: 'desc' }, { timeStart: 'asc' }],
-        select: { id: true, status: true, finalizedAt: true, overridesRecurring: true, sessionDate: true, originalSessionDate: true, timeStart: true, timeEnd: true, court: { select: { name: true } } },
+        select: {
+          id: true, status: true, finalizedAt: true, overridesRecurring: true, sessionDate: true, originalSessionDate: true,
+          timeStart: true, timeEnd: true, court: { select: { name: true } }, makeupForSession: makeupOriginSelect,
+        },
       }),
       this.prisma.studentLeaveRequest.findMany({
         where: { classId, leaveDate: sessionDate, status: { not: 'cancelled' } },
@@ -2122,7 +2136,7 @@ export class TrainingService {
     const approvedSet = new Set(
       leaveRequests.filter((r) => r.status === 'approved').map((r) => r.studentId),
     )
-    const headcount = this.computeClassHeadcountForDate(cls, dateStr, approvedSet, existingSession?.originalSessionDate)
+    const headcount = this.computeClassHeadcountForDate(cls, dateStr, approvedSet, registrationDate(existingSession))
     const { timeStart, timeEnd } = existingSession ?? trainingHoursOnDay(cls, sessionDate.getUTCDay())
     const cancelled = existingSession?.status === 'cancelled'
     const movedTo = !cancelled && existingSession?.originalSessionDate?.getTime() === sessionDate.getTime()
@@ -2192,8 +2206,13 @@ export class TrainingService {
           include: { classCoaches: { select: { coachId: true } } },
         })
       : null
-    const session = cls && sourceDate ? await this.findSessionToReschedule(this.prisma, cls, sourceDate) : null
-    if (cls && targetDate && sourceDate && targetDate.getTime() !== sourceDate.getTime()) {
+    const session = cls && sourceDate && !dto.makeupForSessionId
+      ? await this.findSessionToReschedule(this.prisma, cls, sourceDate)
+      : null
+    if (cls && targetDate && dto.makeupForSessionId) {
+      const cancelled = await this.requireClassMakeupSource(this.prisma, cls.id, dto.makeupForSessionId)
+      await this.assertClassDateAvailable(this.prisma, cls, targetDate, null, cancelled.makeupSession?.id)
+    } else if (cls && targetDate && sourceDate && targetDate.getTime() !== sourceDate.getTime()) {
       await this.assertClassDateAvailable(this.prisma, cls, targetDate, session?.originalSessionDate ?? sourceDate, session?.id)
     }
     const weekStart = this.parseDateOnly(dto.weekStart)
@@ -2234,7 +2253,10 @@ export class TrainingService {
         ],
       },
       orderBy: { overridesRecurring: 'desc' },
-      include: { attendances: { include: { madeUpBy: { select: { id: true } } } } },
+      include: {
+        court: { select: { name: true } },
+        attendances: { include: { madeUpBy: { select: { id: true } } } },
+      },
     })
   }
 
@@ -2243,6 +2265,7 @@ export class TrainingService {
       where: {
         classId, overridesRecurring: true, OR: [{ sessionDate: date }, { originalSessionDate: date }],
       },
+      include: { makeupForSession: makeupOriginSelect },
     })
   }
 
@@ -2254,7 +2277,7 @@ export class TrainingService {
   }
 
   private async assertClassDateAvailable(
-    db: Prisma.TransactionClient, cls: TrainingClass, target: Date, original: Date, sessionId?: string,
+    db: Prisma.TransactionClient, cls: TrainingClass, target: Date, original: Date | null, sessionId?: string,
   ) {
     const occupied = await db.classSession.findFirst({
       where: {
@@ -2264,7 +2287,7 @@ export class TrainingService {
       },
       select: { id: true },
     })
-    if (occupied || (target.getTime() !== original.getTime() && this.normalizeWeekdays(cls.weekdays).includes(target.getUTCDay()))) {
+    if (occupied || (target.getTime() !== original?.getTime() && this.normalizeWeekdays(cls.weekdays).includes(target.getUTCDay()))) {
       throw new ConflictException('Lớp đã có lịch vào ngày mới. Vui lòng chọn một ngày trống của lớp.')
     }
   }
@@ -2280,6 +2303,88 @@ export class TrainingService {
   async cancelClassSession(classId: number, date: string, adminId: string) {
     await this.changeClassSession(classId, date, adminId)
     return { date, status: 'cancelled' as const }
+  }
+
+  private classMakeupQueueWhere(): Prisma.ClassSessionWhereInput {
+    return {
+      status: 'cancelled', overridesRecurring: true, makeupForSessionId: null,
+      class: { isActive: true },
+      OR: [{ makeupSession: null }, { makeupSession: { status: 'cancelled' } }],
+    }
+  }
+
+  async listClassMakeups(take?: number) {
+    const sessions = await this.prisma.classSession.findMany({
+      where: this.classMakeupQueueWhere(),
+      select: {
+        id: true, classId: true, sessionDate: true, timeStart: true, timeEnd: true, courtId: true, createdAt: true,
+        scheduleCancelledAt: true,
+        makeupSession: { select: { scheduleCancelledAt: true } },
+        class: { select: { name: true, branchId: true, branch: { select: { name: true } } } },
+        court: { select: { name: true } },
+      },
+      orderBy: [{ scheduleCancelledAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
+      take,
+    })
+    return sessions.map(({ class: cls, court, sessionDate, scheduleCancelledAt, makeupSession, createdAt, ...session }) => ({
+      ...session, className: cls.name, branchId: cls.branchId, branchName: cls.branch.name,
+      date: this.toDateString(sessionDate), courtName: court?.name ?? null,
+      cancelledAt: makeupSession?.scheduleCancelledAt ?? scheduleCancelledAt ?? createdAt,
+    }))
+  }
+
+  private async requireClassMakeupSource(db: Prisma.TransactionClient, classId: number, sessionId: string) {
+    const canceled = await db.classSession.findFirst({
+      where: { id: sessionId, classId, status: 'cancelled', overridesRecurring: true, makeupForSessionId: null, class: { isActive: true } },
+      include: { makeupSession: { select: { id: true, status: true } } },
+    })
+    if (!canceled) throw new NotFoundException('Không tìm thấy buổi đã hủy cần xếp bù')
+    if (canceled.makeupSession && canceled.makeupSession.status !== 'cancelled') {
+      throw new ConflictException('Buổi này đã có lịch học bù. Vui lòng tải lại.')
+    }
+    return canceled
+  }
+
+  private async notifyClassCoaches(
+    tx: Prisma.TransactionClient, sessionId: string, coachIds: string[], title: string, message: string,
+  ) {
+    await tx.trainingScheduleNotification.createMany({
+      data: Array.from(new Set(coachIds)).map((recipientId) => ({ recipientId, sessionId, title, message })),
+    })
+  }
+
+  async scheduleClassMakeup(classId: number, cancelledSessionId: string, dto: ClassSessionSlotDto) {
+    const date = this.parseDateOnly(dto.date)
+    assertTrainingTime(dto)
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM training_classes WHERE id = ${classId} FOR NO KEY UPDATE`
+      const cls = await tx.trainingClass.findUnique({
+        where: { id: classId }, include: { classCoaches: { select: { coachId: true } } },
+      })
+      if (!cls?.isActive) throw new NotFoundException('Không tìm thấy lớp đang hoạt động')
+      const cancelled = await this.requireClassMakeupSource(tx, classId, cancelledSessionId)
+      const coachIds = [cls.coachId, ...cls.classCoaches.map((link) => link.coachId)]
+      const scope = { courtId: dto.courtId, coachIds, classId }
+      await lockTrainingResources(tx, scope)
+      const { dateStr, minutes } = this.getVietnamNow()
+      if (dto.date < dateStr || (dto.date === dateStr && this.parseHhMmToMinutes(dto.timeStart) <= minutes)) {
+        throw new BadRequestException('Chọn ngày và giờ học bù trong tương lai')
+      }
+      const court = await this.requireClassCourt(tx, cls.branchId, dto.courtId)
+      await this.assertClassDateAvailable(tx, cls, date, null, cancelled.makeupSession?.id)
+      await assertTrainingScheduleAvailable(tx, scope, { ...dto, date }, true)
+      const data = {
+        classId, sessionDate: date, courtId: dto.courtId, timeStart: dto.timeStart, timeEnd: dto.timeEnd,
+        overridesRecurring: true, status: 'scheduled' as const, makeupForSessionId: cancelled.id,
+        scheduleCancelledAt: null,
+      }
+      const session = cancelled.makeupSession
+        ? await tx.classSession.update({ where: { id: cancelled.makeupSession.id }, data })
+        : await tx.classSession.create({ data })
+      await this.notifyClassCoaches(tx, session.id, coachIds, 'Đã xếp lịch học bù',
+        `Lớp "${cls.name}" học bù buổi ngày ${formatBusinessDate(cancelled.sessionDate)} vào ${formatBusinessDate(date)}, ${dto.timeStart}–${dto.timeEnd} tại ${court.name}.`)
+      return { id: session.id, date: dto.date, timeStart: dto.timeStart, timeEnd: dto.timeEnd, courtId: dto.courtId }
+    })
   }
 
   private lockTuitionMonth(tx: Prisma.TransactionClient, month: string) {
@@ -2417,7 +2522,8 @@ export class TrainingService {
         where: { id: classId },
         include: {
           classCoaches: { select: { coachId: true } },
-          classCourts: { select: { courtId: true } },
+          classCourts: { select: { courtId: true, court: { select: { name: true } } } },
+          court: { select: { name: true } },
         },
       })
       if (!cls) throw new NotFoundException('Không tìm thấy lớp học')
@@ -2437,6 +2543,11 @@ export class TrainingService {
       const hours = session ?? trainingHoursOnDay(cls, weekday)
       const original = session?.originalSessionDate ?? source
       const replacingDay = target.getTime() === original.getTime()
+      const currentCourts = session?.overridesRecurring
+        ? [session.courtId]
+        : Array.from(new Set([cls.courtId, ...cls.classCourts.map((link) => link.courtId)].filter((id) => id != null)))
+      if (schedule && !changingDate && currentCourts.length === 1 && currentCourts[0] === schedule.courtId &&
+        hours.timeStart === schedule.timeStart && hours.timeEnd === schedule.timeEnd) return
       const scope = {
         courtId: schedule?.courtId ?? null,
         coachId: cls.coachId, coachIds: cls.classCoaches.map((link) => link.coachId),
@@ -2445,16 +2556,17 @@ export class TrainingService {
       await lockTrainingResources(tx, {
         ...scope,
         courtIds: [cls.courtId, session?.courtId, ...cls.classCourts.map((link) => link.courtId)]
-              .filter((id): id is number => id != null),
+          .filter((id): id is number => id != null),
       })
 
+      let courtName: string | undefined
       if (schedule) {
         const { dateStr, minutes } = this.getVietnamNow()
         if (date < dateStr || (date === dateStr && this.parseHhMmToMinutes(hours.timeStart) <= minutes) ||
           schedule.date < dateStr || (schedule.date === dateStr && this.parseHhMmToMinutes(schedule.timeStart) <= minutes)) {
           throw new BadRequestException('Chỉ có thể dời buổi học trước giờ bắt đầu. Chọn ngày và giờ mới trong tương lai.')
         }
-        await this.requireClassCourt(tx, cls.branchId, schedule.courtId)
+        courtName = (await this.requireClassCourt(tx, cls.branchId, schedule.courtId)).name
         if (changingDate) {
           await this.assertClassDateAvailable(tx, cls, target, original, session?.id)
         }
@@ -2475,7 +2587,7 @@ export class TrainingService {
         throw new BadRequestException('Buổi học đã có điểm danh hoặc suất học bù đã sử dụng, không thể đổi lịch hoặc hủy buổi')
       }
       if (removeLeaves) {
-        if (!schedule && cls.classType === 'monthly') {
+        if (!schedule && cls.classType === 'monthly' && !session?.makeupForSessionId) {
           await this.deductCancelledSessionTuition(tx, cls, original, attendance)
         }
         for (const row of attendance.filter((item) => item.isReserved)) {
@@ -2501,17 +2613,23 @@ export class TrainingService {
       }
 
       const data = {
-        sessionDate: target, originalSessionDate: replacingDay ? null : original,
+        sessionDate: target, originalSessionDate: replacingDay || session?.makeupForSessionId ? null : original,
         timeStart: schedule?.timeStart ?? hours.timeStart,
         timeEnd: schedule?.timeEnd ?? hours.timeEnd,
         courtId: schedule?.courtId ?? session?.courtId ?? cls.courtId,
         overridesRecurring: true,
         status: schedule ? 'scheduled' as const : 'cancelled' as const,
+        ...(!schedule && { scheduleCancelledAt: new Date() }),
       }
-      if (session) {
-        await tx.classSession.update({ where: { id: session.id }, data })
-      } else {
-        await tx.classSession.create({ data: { classId, ...data } })
+      const saved = session
+        ? await tx.classSession.update({ where: { id: session.id }, data })
+        : await tx.classSession.create({ data: { classId, ...data } })
+      if (schedule) {
+        const previousCourts = session?.overridesRecurring
+          ? session.court?.name
+          : Array.from(new Set([cls.court?.name, ...cls.classCourts.map((link) => link.court.name)].filter(Boolean))).join(', ')
+        await this.notifyClassCoaches(tx, saved.id, [cls.coachId, ...scope.coachIds], 'Lịch buổi học đã thay đổi',
+          `Lớp "${cls.name}" đổi từ ${formatBusinessDate(source)}, ${hours.timeStart}–${hours.timeEnd}${previousCourts ? ` tại ${previousCourts}` : ''} sang ${formatBusinessDate(target)}, ${schedule.timeStart}–${schedule.timeEnd}${courtName ? ` tại ${courtName}` : ''}.`)
       }
     }, { timeout: 30000 })
   }
@@ -3000,6 +3118,7 @@ export class TrainingService {
         include: {
           takenBy: { select: { id: true, fullName: true } },
           attendances: true,
+          makeupForSession: makeupOriginSelect,
         },
         orderBy: [{ sessionDate: 'desc' }, { timeStart: 'desc' }],
       }),
@@ -3022,7 +3141,7 @@ export class TrainingService {
       )
       const liveHc = s.status === 'cancelled'
         ? { scheduledHeadcount: 0, approvedLeaveCount: 0, effectiveHeadcount: 0 }
-        : this.computeClassHeadcountForDate(cls, dateStr, approvedSet, s.originalSessionDate)
+        : this.computeClassHeadcountForDate(cls, dateStr, approvedSet, registrationDate(s))
 
       const scheduledHeadcount =
         isFinalized && s.scheduledHeadcount > 0
@@ -3142,6 +3261,7 @@ export class TrainingService {
       where: { id: sessionId },
       include: {
         court: { select: { name: true } },
+        makeupForSession: makeupOriginSelect,
         class: {
           include: {
             package: true,
@@ -3186,7 +3306,7 @@ export class TrainingService {
 
     const hidePricing = user?.role === 'coach'
     const sessionDateStr = session.sessionDate.toISOString().slice(0, 10)
-    const sessionDow = (session.originalSessionDate ?? session.sessionDate).getUTCDay()
+    const sessionDow = (registrationDate(session) ?? session.sessionDate).getUTCDay()
     const classDays = this.normalizeWeekdays(session.class.weekdays)
     const classType: 'monthly' | 'private' = session.class.classType || 'monthly'
     const audience: 'kid' | 'adult' = session.class.audience || 'kid'
@@ -3280,11 +3400,7 @@ export class TrainingService {
         makeupForInfo: null,
         isExtra: false,
         extraFeePaid: false,
-        isReserved: att
-          ? att.isReserved
-          : approvedLeave
-            ? approvedLeave.preference === 'reserve'
-            : false,
+        isReserved: att?.isReserved ?? (!session.makeupForSessionId && approvedLeave?.preference === 'reserve'),
         status: defaultStatus,
         marked: Boolean(att),
         chargeable: att ? att.chargeable : false,
@@ -3344,7 +3460,7 @@ export class TrainingService {
       session.class,
       sessionDateStr,
       new Set(approvedLeaveByStudent.keys()),
-      session.originalSessionDate,
+      registrationDate(session),
     )
 
     const rosterIds = new Set(roster.map((r) => r.studentId))
@@ -3484,6 +3600,7 @@ export class TrainingService {
     const session = await this.prisma.classSession.findUnique({
       where: { id: sessionId },
       include: {
+        makeupForSession: makeupOriginSelect,
         class: {
           include: {
             enrollments: {
@@ -3545,7 +3662,7 @@ export class TrainingService {
       session.class,
       dateStr,
       new Set(approvedLeaveMap.keys()),
-      session.originalSessionDate,
+      registrationDate(session),
     )
 
     const studentIds = Array.from(new Set(dto.items.map((i) => i.studentId)))
@@ -3638,7 +3755,7 @@ export class TrainingService {
             amount = 0
             needsMakeup = false
             isReserved = false
-          } else if (!isMakeup) {
+          } else if (!isMakeup && !session.makeupForSessionId) {
             chargeable = false
             amount = 0
             isReserved = approvedLeave
@@ -3816,7 +3933,7 @@ export class TrainingService {
       await tx.$queryRaw`SELECT id FROM training_classes WHERE id = ${dto.classId} FOR NO KEY UPDATE`
       const change = await this.findClassSessionChange(tx, dto.classId, leaveDate)
       this.assertClassSessionCanRun(change, leaveDate)
-      const dow = (change?.originalSessionDate ?? leaveDate).getUTCDay()
+      const dow = (registrationDate(change) ?? leaveDate).getUTCDay()
       const classDays = this.normalizeWeekdays(enrollment.class.weekdays)
       const regRaw = this.normalizeWeekdays(enrollment.registeredWeekdays)
       const regDays = regRaw.length > 0 ? regRaw : classDays
@@ -3925,7 +4042,7 @@ export class TrainingService {
           lr.class,
           dateStr,
           new Set(allApproved.map((x) => x.studentId)),
-          change?.originalSessionDate,
+          registrationDate(change),
         )
 
         const existingSession = change ?? await tx.classSession.findFirst({
@@ -3949,7 +4066,8 @@ export class TrainingService {
               },
             },
           })
-          const isReserve = lr.preference === 'reserve' && lr.class.classType === 'monthly'
+          const isMonthlyLesson = lr.class.classType === 'monthly' && !existingSession.makeupForSessionId
+          const isReserve = lr.preference === 'reserve' && isMonthlyLesson
           if (!existingAtt?.statementId) {
             if (!existingAtt?.isReserved && isReserve) {
               await tx.studentProfile.update({
@@ -3967,7 +4085,7 @@ export class TrainingService {
               update: {
                 status: 'absent',
                 isReserved: isReserve,
-                needsMakeup: lr.class.classType === 'monthly' && !isReserve,
+                needsMakeup: isMonthlyLesson && !isReserve,
                 chargeable: false,
                 amount: 0,
                 note: `Nghỉ phép đã duyệt: ${lr.reason}`,
@@ -3978,7 +4096,7 @@ export class TrainingService {
                 studentId: lr.studentId,
                 status: 'absent',
                 isReserved: isReserve,
-                needsMakeup: lr.class.classType === 'monthly' && !isReserve,
+                needsMakeup: isMonthlyLesson && !isReserve,
                 chargeable: false,
                 unitPriceSnapshot: lr.student.lockedPricePerSession,
                 amount: 0,
@@ -4064,7 +4182,7 @@ export class TrainingService {
           lr.class,
           dateStr,
           new Set(remainingApproved.map((x) => x.studentId)),
-          change?.originalSessionDate,
+          registrationDate(change),
         )
 
         const existingSession = change ?? await tx.classSession.findFirst({
@@ -4430,6 +4548,7 @@ export class TrainingService {
         midMonthApplied: row.midMonthApplied,
         effectiveStartDate: row.effectiveStartDate,
         reservedDeductedCount: row.reservedDeductedCount,
+        tuitionCreditApplied: row.tuitionCreditApplied,
         attendedCount: row.attendedCount,
         makeupCount: row.makeupCount,
         absentCount: row.absentCount,
@@ -5044,7 +5163,7 @@ export class TrainingService {
                   },
                   orderBy: { sessionDate: 'asc' },
                   select: {
-                    ...cancelledSessionSelect, status: true, timeStart: true, timeEnd: true,
+                    ...cancelledSessionSelect, status: true, timeStart: true, timeEnd: true, makeupForSessionId: true,
                     court: { select: { name: true } },
                   },
                 },
@@ -5091,7 +5210,7 @@ export class TrainingService {
           ...rawProfile,
           enrollments: rawProfile.enrollments.map((enrollment) => ({
             ...enrollment,
-            class: { ...enrollment.class, sessions: enrollment.class.sessions.filter((session) => session.status === 'cancelled') },
+            class: { ...enrollment.class, sessions: enrollment.class.sessions.filter((session) => session.status === 'cancelled' && !session.makeupForSessionId) },
           })),
         },
         currentMonth,
@@ -5142,11 +5261,12 @@ export class TrainingService {
         ...cls,
         sessionOverrides: (rawProfile.enrollments.find((enrollment) =>
           enrollment.classId === cls.id && enrollment.isActive && enrollment.class.isActive,
-        )?.class.sessions ?? []).flatMap(({ sessionDate, originalSessionDate, status, timeStart, timeEnd, court }) => {
+        )?.class.sessions ?? []).flatMap(({ sessionDate, originalSessionDate, status, timeStart, timeEnd, court, makeupForSessionId }) => {
           const date = this.toDateString(sessionDate)
           const originalDate = originalSessionDate ? this.toDateString(originalSessionDate) : undefined
           const scheduled = {
             date, timeStart, timeEnd, courtName: court?.name, originalDate,
+            isClassMakeup: Boolean(makeupForSessionId),
             status: status === 'cancelled' ? 'cancelled' as const : 'scheduled' as const,
           }
           if (!originalDate) return [scheduled]
@@ -5254,7 +5374,7 @@ export class TrainingService {
 
     const items: Array<{
       id: string
-      kind: 'coach_upcoming' | 'coach_due' | 'student_attendance' | 'training_consultation'
+      kind: 'coach_upcoming' | 'coach_due' | 'student_attendance' | 'training_consultation' | 'class_schedule'
       soundType: 'upcoming' | 'due' | 'attendance'
       severity: 'info' | 'warning' | 'critical'
       title: string
@@ -5265,7 +5385,7 @@ export class TrainingService {
     }> = []
 
     if (user.role === 'admin') {
-      const [requests, pendingLeaves] = await Promise.all([
+      const [requests, pendingLeaves, classMakeups] = await Promise.all([
         this.prisma.trainingConsultation.findMany({
           where: { status: 'new' },
           orderBy: { createdAt: 'desc' },
@@ -5281,7 +5401,19 @@ export class TrainingService {
           orderBy: { createdAt: 'desc' },
           take: 20,
         }),
+        this.listClassMakeups(20),
       ])
+
+      for (const session of classMakeups) {
+        items.push({
+          id: `class-makeup-${session.id}-${session.cancelledAt.getTime()}`,
+          kind: 'class_schedule', soundType: 'upcoming', severity: 'warning',
+          title: 'Buổi học đã hủy, chờ xếp bù',
+          message: `${session.className} · ${formatBusinessDate(this.parseDateOnly(session.date))} · ${session.timeStart}–${session.timeEnd}`,
+          timeLabel: formatBusinessDateTime(session.cancelledAt), createdAt: session.cancelledAt.getTime(),
+          href: '/admin/training/classes#class-makeups',
+        })
+      }
 
       for (const lr of pendingLeaves) {
         items.push({
@@ -5312,6 +5444,23 @@ export class TrainingService {
       }
     }
 
+    if (user.role === 'coach') {
+      const changes = await this.prisma.trainingScheduleNotification.findMany({
+        where: { recipientId: user.id, session: { status: { not: 'cancelled' }, class: this.coachClassWhere(user.id) } },
+        orderBy: { createdAt: 'desc' },
+        take: 30,
+        select: { id: true, title: true, message: true, createdAt: true, session: { select: { classId: true, sessionDate: true } } },
+      })
+      for (const change of changes) {
+        items.push({
+          id: `class-schedule-${change.id}`, kind: 'class_schedule', soundType: 'upcoming', severity: 'warning',
+          title: change.title, message: change.message, timeLabel: formatBusinessDateTime(change.createdAt),
+          createdAt: change.createdAt.getTime(),
+          href: `/coach/classes/${change.session.classId}?date=${this.toDateString(change.session.sessionDate)}`,
+        })
+      }
+    }
+
     const classWhere: any = { isActive: true }
     if (user.role === 'coach') {
       Object.assign(classWhere, this.coachClassWhere(user.id))
@@ -5338,7 +5487,7 @@ export class TrainingService {
           },
           select: {
             id: true, status: true, finalizedAt: true, timeStart: true, timeEnd: true,
-            sessionDate: true, originalSessionDate: true,
+            sessionDate: true, originalSessionDate: true, makeupForSession: makeupOriginSelect,
             takenAt: true, overridesRecurring: true, court: { select: { name: true } },
           },
         },
@@ -5354,7 +5503,7 @@ export class TrainingService {
       if (user.role === 'student') {
         const myEnroll = cls.enrollments.find((e) => e.studentId === user.id)
         const myDays = this.normalizeWeekdays(myEnroll?.registeredWeekdays)
-        const scheduledDay = override?.originalSessionDate?.getUTCDay() ?? todayDow
+        const scheduledDay = registrationDate(override)?.getUTCDay() ?? todayDow
         if (myDays.length > 0 && !myDays.includes(scheduledDay)) continue
       }
 

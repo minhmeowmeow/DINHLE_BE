@@ -41,6 +41,7 @@ import {
   UpdateCoachDto,
   UpdateClassSessionScheduleDto,
   CancelClassSessionDto,
+  ClassSessionSlotDto,
   UpdateEnrollmentDto,
   UpdatePackageDto,
   UpdateStudentDto,
@@ -297,6 +298,22 @@ export class TrainingController {
   }
 
   // ── Sessions, Attendance & Finalize ────────────────────────────────────────
+  @Get('class-makeups')
+  @Roles('admin')
+  listClassMakeups() {
+    return this.trainingService.listClassMakeups()
+  }
+
+  @Post('classes/:id/sessions/:sessionId/makeup')
+  @Roles('admin')
+  scheduleClassMakeup(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('sessionId', ParseUUIDPipe) sessionId: string,
+    @Body() dto: ClassSessionSlotDto,
+  ) {
+    return this.trainingService.scheduleClassMakeup(id, sessionId, dto)
+  }
+
   @Put('classes/:id/sessions/schedule')
   @Roles('admin')
   updateClassSessionSchedule(

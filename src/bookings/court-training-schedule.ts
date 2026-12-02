@@ -518,6 +518,7 @@ async function readTrainingSchedule(
             classId: true,
             sessionDate: true,
             originalSessionDate: true,
+            makeupForSessionId: true,
             status: true,
             timeStart: true,
             timeEnd: true,
@@ -784,10 +785,10 @@ export async function getTrainingSchedulePreview(
     conflicts,
     conflictCount: conflicts.length,
     sessionOverrides: schedule.overrides
-      .flatMap(({ sessionDate, originalSessionDate, status, timeStart, timeEnd, courtId, court }) => {
+      .flatMap(({ sessionDate, originalSessionDate, status, timeStart, timeEnd, courtId, court, makeupForSessionId }) => {
         const date = dateToken(sessionDate);
         const actual = {
-          date, timeStart, timeEnd, courtId, courtName: court?.name,
+          date, timeStart, timeEnd, courtId, courtName: court?.name, isClassMakeup: Boolean(makeupForSessionId),
           status: status === 'cancelled' ? 'cancelled' : 'scheduled',
         };
         if (!originalSessionDate) return [actual];

@@ -66,9 +66,13 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
         findFirst: jest.fn(),
         findUnique: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn(),
-        update: jest.fn(),
+        create: jest.fn().mockResolvedValue({ id: 'new-session' }),
+        update: jest.fn().mockImplementation(async ({ where }) => ({ id: where.id })),
         updateMany: jest.fn(),
+      },
+      trainingScheduleNotification: {
+        createMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       attendance: {
         findUnique: jest.fn(),
@@ -405,11 +409,12 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
     const coach = { id: 'coach-owner', role: 'coach' }
     const schedule = { date, newDate, courtId: 4, timeStart: '15:00', timeEnd: '17:00' }
     prisma.trainingClass.findUnique.mockResolvedValue({
-      id: 2, branchId: 1, isActive: true, coachId: coach.id, courtId: 3,
-      weekdays: [sessionDate.getUTCDay()], timeStart: '14:00', timeEnd: '16:00', classCoaches: [], classCourts: [],
+      id: 2, name: 'Lớp Nhí', branchId: 1, isActive: true, coachId: coach.id, courtId: 3, court: { name: 'Sân 3' },
+      weekdays: [sessionDate.getUTCDay()], timeStart: '14:00', timeEnd: '16:00',
+      classCoaches: [{ coachId: coach.id }, { coachId: 'assistant-coach' }], classCourts: [],
     })
     prisma.trainingClass.findMany.mockResolvedValue([])
-    prisma.court = { findUnique: jest.fn().mockResolvedValue({ branchId: 1 }) }
+    prisma.court = { findUnique: jest.fn().mockResolvedValue({ branchId: 1, name: 'Sân 4' }) }
     prisma.courtSlot = { findMany: jest.fn().mockResolvedValue([]) }
     prisma.booking.findMany = jest.fn().mockResolvedValue([])
     prisma.fixedScheduleOccurrence = { findMany: jest.fn().mockResolvedValue([]) }
@@ -420,12 +425,64 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
       overridesRecurring: true, status: 'scheduled', courtId: 4, timeStart: '15:00', timeEnd: '17:00',
     }
     expect(prisma.classSession.create).toHaveBeenCalledWith({ data })
+    expect(prisma.trainingScheduleNotification.createMany).toHaveBeenCalledWith({
+      data: [coach.id, 'assistant-coach'].map((recipientId) => ({
+        recipientId, sessionId: 'new-session', title: 'Lịch buổi học đã thay đổi',
+        message: expect.stringContaining('14:00–16:00 tại Sân 3 sang 15/03/2099, 15:00–17:00 tại Sân 4'),
+      })),
+    })
     expect(prisma.studentLeaveRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { classId: 2, leaveDate: sessionDate, status: { in: ['pending', 'approved'] } },
       data: expect.objectContaining({ status: 'cancelled', cancelledById: 'admin' }),
     }))
     prisma.classSession.findFirst.mockResolvedValue(data)
     await expect(service.openOrGetSession(2, { sessionDate: date }, coach)).rejects.toThrow('Buổi học đã dời')
+    await expect(service.updateClassSessionSchedule(2, { ...schedule, date: newDate }, 'admin')).resolves.toMatchObject({ date: newDate })
+    expect(prisma.trainingScheduleNotification.createMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('queues cancelled classes for the admin and schedules one makeup on a free date', async () => {
+    const sessionDate = new Date('2099-03-14')
+    const scheduledDate = '2099-03-15'
+    const cancelled = {
+      id: 'cancelled-session', classId: 2, sessionDate, timeStart: '14:00', timeEnd: '16:00', courtId: 3,
+      createdAt: new Date('2099-02-01'), scheduleCancelledAt: new Date('2099-03-12'), makeupSession: null,
+      court: { name: 'Sân 3' }, class: { name: 'Lớp Nhí', branchId: 1, branch: { name: 'Cơ sở chính' } },
+    }
+    prisma.classSession.findMany.mockResolvedValueOnce([cancelled])
+    await expect(service.listClassMakeups()).resolves.toEqual([{
+      id: cancelled.id, classId: 2, date: '2099-03-14', className: 'Lớp Nhí', branchId: 1, branchName: 'Cơ sở chính',
+      timeStart: '14:00', timeEnd: '16:00', courtId: 3, courtName: 'Sân 3', cancelledAt: cancelled.scheduleCancelledAt,
+    }])
+    expect(prisma.classSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        status: 'cancelled', makeupForSessionId: null,
+        OR: [{ makeupSession: null }, { makeupSession: { status: 'cancelled' } }],
+      }),
+    }))
+    prisma.trainingClass.findUnique.mockResolvedValue({
+      id: 2, isActive: true, branchId: 1, coachId: 'coach-primary', classCoaches: [{ coachId: 'coach-second' }], weekdays: [6],
+    })
+    prisma.trainingClass.findMany.mockResolvedValue([])
+    prisma.court = { findUnique: jest.fn().mockResolvedValue({ branchId: 1, name: 'Sân 4' }) }
+    prisma.courtSlot = { findMany: jest.fn().mockResolvedValue([]) }
+    prisma.booking.findMany = jest.fn().mockResolvedValue([])
+    prisma.fixedScheduleOccurrence = { findMany: jest.fn().mockResolvedValue([]) }
+    prisma.classSession.findFirst.mockResolvedValueOnce(cancelled).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...cancelled, makeupSession: { id: 'new-session', status: 'scheduled' } })
+    const slot = { date: scheduledDate, timeStart: '16:00', timeEnd: '18:00', courtId: 4 }
+    await expect(service.scheduleClassMakeup(2, cancelled.id, slot)).resolves.toMatchObject({ date: scheduledDate })
+    expect(prisma.classSession.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ classId: 2, sessionDate: new Date(scheduledDate), status: 'scheduled', makeupForSessionId: cancelled.id }),
+    })
+    expect(prisma.trainingScheduleNotification.createMany).toHaveBeenCalledWith({
+      data: ['coach-primary', 'coach-second'].map((recipientId) => ({
+        recipientId, sessionId: 'new-session', title: 'Đã xếp lịch học bù', message: expect.stringContaining('16:00–18:00 tại Sân 4'),
+      })),
+    })
+    expect(prisma.tuitionStatement.update).toBeUndefined()
+    await expect(service.scheduleClassMakeup(2, cancelled.id, slot)).rejects.toThrow(ConflictException)
+    expect(prisma.classSession.create).toHaveBeenCalledTimes(1)
   })
 
   it('cancels one lesson, reduces an unpaid invoice and credits a paid student exactly once', async () => {

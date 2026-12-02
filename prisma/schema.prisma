@@ -112,6 +112,7 @@ model User {
   communityChatMessages       CommunityChatMessage[]
   communityNotificationActors CommunityNotification[]     @relation("CommunityNotificationActor")
   communityNotifications      CommunityNotification[]     @relation("CommunityNotificationRecipient")
+  trainingScheduleNotifications TrainingScheduleNotification[]
   communityPostLikes          CommunityPostLike[]
   communityPosts              CommunityPost[]
   communityPostSaves          CommunityPostSave[]
@@ -1469,6 +1470,8 @@ model ClassSession {
   courtId            Int?               @map("court_id")
   sessionDate        DateTime           @map("session_date") @db.Date
   originalSessionDate DateTime?         @map("original_session_date") @db.Date
+  makeupForSessionId String?            @unique @map("makeup_for_session_id") @db.Uuid
+  scheduleCancelledAt DateTime?         @map("schedule_cancelled_at")
   timeStart          String             @map("time_start") @db.VarChar(5)
   timeEnd            String             @map("time_end") @db.VarChar(5)
   status             ClassSessionStatus @default(scheduled)
@@ -1485,10 +1488,28 @@ model ClassSession {
   court              Court?             @relation(fields: [courtId], references: [id])
   takenBy            User?              @relation("SessionTakenBy", fields: [takenById], references: [id])
   attendances        Attendance[]
+  makeupForSession   ClassSession?      @relation("ClassSessionMakeup", fields: [makeupForSessionId], references: [id], onDelete: SetNull)
+  makeupSession      ClassSession?      @relation("ClassSessionMakeup")
+  scheduleNotifications TrainingScheduleNotification[]
 
   @@unique([classId, sessionDate, timeStart])
   @@index([sessionDate], map: "idx_class_sessions_date")
   @@map("class_sessions")
+}
+
+model TrainingScheduleNotification {
+  id          String       @id @default(uuid()) @db.Uuid
+  recipientId String       @map("recipient_id") @db.Uuid
+  sessionId   String       @map("session_id") @db.Uuid
+  title       String
+  message     String
+  createdAt   DateTime     @default(now()) @map("created_at")
+  recipient   User         @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  session     ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, createdAt], map: "idx_training_schedule_notifs_recipient")
+  @@index([sessionId], map: "idx_training_schedule_notifs_session")
+  @@map("training_schedule_notifications")
 }
 
 model StudentLeaveRequest {
