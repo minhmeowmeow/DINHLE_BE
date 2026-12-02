@@ -16,6 +16,7 @@ import { formatBusinessDate, formatBusinessDateTime, getBusinessNowParts } from 
 import { tuitionTransferContent } from './tuition-transfer'
 import { PrismaService } from '../prisma/prisma.service'
 import {
+  AddBillingExtraSessionsDto,
   CancelLeaveRequestDto,
   CancelStatementDto,
   CreateCoachDto,
@@ -1759,12 +1760,16 @@ export class TrainingService {
 
           const override = overrides.get(cls.id)
           const moved = movedSources.get(cls.id)
-          const unavailable = moved || override?.status === 'cancelled'
+          const cancelled = moved?.status === 'cancelled' || override?.status === 'cancelled'
+          const unavailable = Boolean(moved) || cancelled
           const sess = override ?? daySessions.find((s) => s.classId === cls.id && s.status !== 'cancelled')
           const { timeStart, timeEnd } = sess ?? trainingHoursOnDay(cls, wd.weekday)
           const hc = this.computeClassHeadcountForDate(cls, wd.date, approvedSet, sess?.originalSessionDate)
           const gate = this.evaluateSessionTimeGate(wd.date, timeStart, timeEnd, user.role)
           const isFinalized = Boolean(sess?.finalizedAt || sess?.status === 'completed')
+          const isOpen = sess && (!override || sess.takenAt || sess.attendances.length > 0)
+          const sessionStatus = cancelled ? 'cancelled' : moved ? 'moved'
+            : isFinalized ? 'finalized' : isOpen ? 'in_progress' : 'not_opened'
           const attendedCount = sess
             ? sess.attendances.filter(
                 (a) => a.status === 'present' || a.status === 'late',
@@ -1794,21 +1799,13 @@ export class TrainingService {
             approvedLeaveCount: unavailable ? 0 : hc.approvedLeaveCount,
             pendingLeaveCount: unavailable ? 0 : pendingLeaveCount,
             effectiveHeadcount: unavailable ? 0 : hc.effectiveHeadcount,
-            sessionStatus: moved?.status === 'cancelled' || override?.status === 'cancelled'
-              ? 'cancelled'
-              : moved
-                ? 'moved'
-                : isFinalized
-              ? 'finalized'
-              : sess && (!override || sess.takenAt || sess.attendances.length > 0)
-                ? 'in_progress'
-                : 'not_opened',
+            sessionStatus,
             attendedCount,
-            movedTo: moved?.status !== 'cancelled' && moved ? this.toDateString(moved.sessionDate) : null,
+            movedTo: moved && !cancelled ? this.toDateString(moved.sessionDate) : null,
             canOpenNow: !unavailable && gate.canOpen,
             lockReason: unavailable ? 'Buổi học đã được dời hoặc đã hủy' : gate.lockReason,
           }
-        })
+        }).sort((first, second) => first.timeStart.localeCompare(second.timeStart))
 
       return {
         ...wd,
@@ -2440,11 +2437,12 @@ export class TrainingService {
       }
 
       const attendance = session?.attendances ?? []
-      if (!schedule || changingDate) {
-        if (attendance.some((row) => row.status !== 'absent' || row.isExtra || row.isMakeup ||
-          !row.note?.startsWith('Nghỉ phép đã duyệt:') || row.madeUpBy)) {
-          throw new BadRequestException('Buổi học đã có điểm danh hoặc suất học bù đã sử dụng, không thể dời hoặc hủy buổi')
-        }
+      const removeLeaves = !schedule || changingDate
+      if (attendance.some((row) => row.status !== 'absent' || row.isExtra || row.isMakeup ||
+        !row.note?.startsWith('Nghỉ phép đã duyệt:') || (removeLeaves && row.madeUpBy))) {
+        throw new BadRequestException('Buổi học đã có điểm danh hoặc suất học bù đã sử dụng, không thể đổi lịch hoặc hủy buổi')
+      }
+      if (removeLeaves) {
         if (!schedule && cls.classType === 'monthly') {
           await this.deductCancelledSessionTuition(tx, cls, original, attendance)
         }
@@ -2468,9 +2466,6 @@ export class TrainingService {
             cancelNote: schedule ? 'Buổi học đã dời sang ngày khác' : 'Buổi học đã được lớp hủy',
           },
         })
-      } else if (attendance.some((row) => row.status !== 'absent' || row.isExtra || row.isMakeup ||
-        !row.note?.startsWith('Nghỉ phép đã duyệt:'))) {
-        throw new BadRequestException('Buổi học đã có điểm danh, không thể đổi lịch')
       }
 
       const data = {
@@ -2993,7 +2988,9 @@ export class TrainingService {
           .filter((lr) => lr.leaveDate.toISOString().slice(0, 10) === dateStr)
           .map((lr) => lr.studentId),
       )
-      const liveHc = this.computeClassHeadcountForDate(cls, dateStr, approvedSet, s.originalSessionDate)
+      const liveHc = s.status === 'cancelled'
+        ? { scheduledHeadcount: 0, approvedLeaveCount: 0, effectiveHeadcount: 0 }
+        : this.computeClassHeadcountForDate(cls, dateStr, approvedSet, s.originalSessionDate)
 
       const scheduledHeadcount =
         isFinalized && s.scheduledHeadcount > 0
@@ -3788,43 +3785,43 @@ export class TrainingService {
       const change = await this.findClassSessionChange(tx, dto.classId, leaveDate)
       this.assertClassSessionCanRun(change, leaveDate)
       const dow = (change?.originalSessionDate ?? leaveDate).getUTCDay()
-    const classDays = this.normalizeWeekdays(enrollment.class.weekdays)
-    const regRaw = this.normalizeWeekdays(enrollment.registeredWeekdays)
-    const regDays = regRaw.length > 0 ? regRaw : classDays
-    if (enrollment.class.classType === 'monthly' && !regDays.includes(dow)) {
-      throw new BadRequestException(
-        'Ngày xin nghỉ không nằm trong lịch đi học cố định hàng tuần của bạn ở lớp này',
-      )
-    }
+      const classDays = this.normalizeWeekdays(enrollment.class.weekdays)
+      const regRaw = this.normalizeWeekdays(enrollment.registeredWeekdays)
+      const regDays = regRaw.length > 0 ? regRaw : classDays
+      if (enrollment.class.classType === 'monthly' && !regDays.includes(dow)) {
+        throw new BadRequestException(
+          'Ngày xin nghỉ không nằm trong lịch đi học cố định hàng tuần của bạn ở lớp này',
+        )
+      }
 
-    const existingActive = await tx.studentLeaveRequest.findFirst({
-      where: {
-        studentId,
-        classId: dto.classId,
-        leaveDate,
-        status: { in: ['pending', 'approved'] },
-      },
-    })
-    if (existingActive) {
-      throw new ConflictException('Đã có phiếu xin nghỉ cho buổi học ngày này')
-    }
+      const existingActive = await tx.studentLeaveRequest.findFirst({
+        where: {
+          studentId,
+          classId: dto.classId,
+          leaveDate,
+          status: { in: ['pending', 'approved'] },
+        },
+      })
+      if (existingActive) {
+        throw new ConflictException('Đã có phiếu xin nghỉ cho buổi học ngày này')
+      }
 
-    const created = await tx.studentLeaveRequest.create({
-      data: {
-        studentId,
-        classId: dto.classId,
-        leaveDate,
-        reason: dto.reason.trim(),
-        preference: dto.preference || 'makeup',
-        status: 'pending',
-      },
-      include: {
-        student: { include: { user: { select: { fullName: true } } } },
-        class: { select: { id: true, code: true, name: true, timeStart: true, timeEnd: true } },
-        reviewedBy: { select: { fullName: true, role: true } },
-        cancelledBy: { select: { fullName: true } },
-      },
-    })
+      const created = await tx.studentLeaveRequest.create({
+        data: {
+          studentId,
+          classId: dto.classId,
+          leaveDate,
+          reason: dto.reason.trim(),
+          preference: dto.preference || 'makeup',
+          status: 'pending',
+        },
+        include: {
+          student: { include: { user: { select: { fullName: true } } } },
+          class: { select: { id: true, code: true, name: true, timeStart: true, timeEnd: true } },
+          reviewedBy: { select: { fullName: true, role: true } },
+          cancelledBy: { select: { fullName: true } },
+        },
+      })
 
       return this.mapLeaveRequest(created)
     })
@@ -4342,11 +4339,17 @@ export class TrainingService {
         attendedCount: calc.attendedCount,
         makeupCount: calc.makeupCount,
         absentCount: calc.absentCount,
-        extraSessionsCount: calc.extraSessionsCount,
+        extraSessionsCount: existingSt
+          ? Math.max(existingSt.extraSessionsCount, calc.extraSessionsCount)
+          : calc.extraSessionsCount,
         extraPaidCount: calc.extraPaidCount,
         extraPaidAmount: calc.extraPaidAmount,
-        extraUnpaidCount: calc.extraUnpaidCount,
-        extraSessionsAmount: calc.extraSessionsAmount,
+        extraUnpaidCount: existingSt
+          ? Math.max(existingSt.extraSessionsCount - calc.extraPaidCount, calc.extraUnpaidCount)
+          : calc.extraUnpaidCount,
+        extraSessionsAmount: existingSt
+          ? Math.max(this.toNumber(existingSt.extraSessionsAmount), calc.extraSessionsAmount)
+          : calc.extraSessionsAmount,
         baseTuitionAmount: existingSt
           ? this.toNumber(existingSt.baseTuitionAmount)
           : calc.baseTuitionAmount,
@@ -4718,18 +4721,193 @@ export class TrainingService {
     return { mimeType: receipt.mimeType, image: Buffer.from(receipt.image).toString('base64') }
   }
 
-  async cancelStatement(statementId: string, dto: CancelStatementDto) {
-    const st = await this.prisma.tuitionStatement.findUnique({
-      where: { id: statementId },
+  async addBillingExtraSessions(dto: AddBillingExtraSessionsDto) {
+    const { month, studentId, extraSessions } = dto
+    this.monthDateRange(month)
+
+    const student = await this.prisma.studentProfile.findUnique({
+      where: { userId: studentId },
+      include: {
+        user: true,
+        package: true,
+        branch: { select: { code: true, name: true } },
+        enrollments: { where: { isActive: true }, include: { class: true } },
+      },
+    })
+    if (!student) throw new NotFoundException('Không tìm thấy học viên')
+
+    const unitPrice = this.toNumber(student.lockedPricePerSession)
+    if (unitPrice <= 0) {
+      throw new BadRequestException('Học viên chưa có đơn giá gói hợp lệ')
+    }
+    const addedAmount = extraSessions * unitPrice
+    const customNote = dto.note?.trim()
+    const additionLabel = `+${extraSessions} buổi phát sinh (${unitPrice.toLocaleString('vi-VN')}đ/buổi = ${addedAmount.toLocaleString('vi-VN')}đ)${customNote ? ` - ${customNote}` : ''}`
+
+    const existing = await this.prisma.tuitionStatement.findFirst({
+      where: {
+        studentId,
+        periodMonth: month,
+        status: { not: 'cancelled' },
+      },
       include: { invoice: true },
     })
-    if (!st) throw new NotFoundException('Không tìm thấy bảng học phí')
-    if (st.status === 'paid') {
-      throw new BadRequestException('Không thể hủy bảng học phí đã thanh toán')
-    }
-    if (st.status === 'cancelled') return { message: 'Bảng học phí đã hủy' }
 
-    await this.prisma.$transaction(async (tx) => {
+    if (existing) {
+      const nextNote = [existing.note, additionLabel].filter(Boolean).join(' | ')
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const nextTotal = this.toNumber(existing.totalAmount) + addedAmount
+        const nextExtraCount = existing.extraSessionsCount + extraSessions
+        const nextExtraAmount = this.toNumber(existing.extraSessionsAmount) + addedAmount
+
+        const st = await tx.tuitionStatement.update({
+          where: { id: existing.id },
+          data: {
+            extraSessionsCount: nextExtraCount,
+            extraSessionsAmount: nextExtraAmount,
+            totalAmount: nextTotal,
+            status: 'issued',
+            note: nextNote,
+          },
+          include: {
+            student: { include: { user: true, package: true } },
+            invoice: true,
+            receipt: { select: { statementId: true } },
+          },
+        })
+
+        if (existing.invoice) {
+          await tx.invoice.update({
+            where: { id: existing.invoice.id },
+            data: {
+              subtotalSnapshot: { increment: addedAmount },
+              totalSnapshot: { increment: addedAmount },
+              status: 'unpaid',
+            },
+          })
+          await tx.invoiceItem.create({
+            data: {
+              invoiceId: existing.invoice.id,
+              description: `Buổi phát sinh ${month} (+${extraSessions} buổi × ${unitPrice.toLocaleString('vi-VN')}đ)`.slice(0, 255),
+              quantity: extraSessions,
+              unitPriceSnapshot: unitPrice,
+              lineTotalSnapshot: addedAmount,
+            },
+          })
+        }
+
+        return st
+      })
+
+      return {
+        message: `Đã cộng thêm ${extraSessions} buổi phát sinh (${addedAmount.toLocaleString('vi-VN')}đ) vào bảng học phí ${month}`,
+        addedSessions: extraSessions,
+        unitPrice,
+        addedAmount,
+        statement: this.mapStatement(updated),
+      }
+    }
+
+    // Chưa có bảng chốt trong tháng -> tạo bảng chốt cho học viên này rồi cộng luôn buổi phát sinh
+    await this.generateStatements(
+      { month, studentIds: [studentId], applyReservedCredits: false },
+      false,
+    )
+
+    const generated = await this.prisma.tuitionStatement.findFirst({
+      where: {
+        studentId,
+        periodMonth: month,
+        status: { not: 'cancelled' },
+      },
+      include: { invoice: true },
+    })
+
+    if (generated) {
+      return this.addBillingExtraSessions(dto)
+    }
+
+    // Học viên có 0 buổi chính khóa trong tháng -> vẫn tạo bảng chốt riêng cho các buổi phát sinh!
+    const ymCompact = month.replace('-', '')
+    const codeSuffix = String(Date.now()).slice(-4)
+    const stmtCode = `BKHP-${ymCompact}-${student.studentCode}`.slice(0, 30)
+    const invCode = `INV-${ymCompact}-${student.studentCode}-${codeSuffix}`.slice(0, 30)
+    const created = await this.prisma.$transaction(async (tx) => {
+      const existingCode = await tx.tuitionStatement.findUnique({ where: { code: stmtCode }, select: { id: true } })
+      const finalStmtCode = existingCode ? `${stmtCode.slice(0, 25)}-${codeSuffix}` : stmtCode
+      const st = await tx.tuitionStatement.create({
+        data: {
+          code: finalStmtCode,
+          studentId,
+          periodMonth: month,
+          billingType: student.trainingMode,
+          scheduledSessions: 0,
+          scheduledDates: [],
+          attendedCount: 0,
+          makeupCount: 0,
+          absentCount: 0,
+          extraSessionsCount: extraSessions,
+          extraSessionsAmount: addedAmount,
+          reservedDeductedCount: 0,
+          baseTuitionAmount: 0,
+          unitPriceSnapshot: unitPrice,
+          totalAmount: addedAmount,
+          status: 'issued',
+          note: additionLabel,
+          issuedAt: new Date(),
+        },
+        include: {
+          student: { include: { user: true, package: true } },
+          invoice: true,
+          receipt: { select: { statementId: true } },
+        },
+      })
+      const inv = await tx.invoice.create({
+        data: {
+          code: invCode,
+          tuitionStatementId: st.id,
+          customerName: student.user.fullName.slice(0, 100),
+          customerPhone: (student.guardianPhone || student.user.phone).slice(0, 15),
+          subtotalSnapshot: addedAmount,
+          totalSnapshot: addedAmount,
+          paymentMethod: 'transfer',
+          status: 'unpaid',
+        },
+      })
+      await tx.invoiceItem.create({
+        data: {
+          invoiceId: inv.id,
+          description: `Buổi phát sinh ${month} (+${extraSessions} buổi × ${unitPrice.toLocaleString('vi-VN')}đ)`.slice(0, 255),
+          quantity: extraSessions,
+          unitPriceSnapshot: unitPrice,
+          lineTotalSnapshot: addedAmount,
+        },
+      })
+      return st
+    })
+
+    return {
+      message: `Đã tạo bảng học phí ${month} với ${extraSessions} buổi phát sinh (${addedAmount.toLocaleString('vi-VN')}đ)`,
+      addedSessions: extraSessions,
+      unitPrice,
+      addedAmount,
+      statement: this.mapStatement(created),
+    }
+  }
+
+  async cancelStatement(statementId: string, dto: CancelStatementDto) {
+    const scope = await this.prisma.tuitionStatement.findUnique({
+      where: { id: statementId },
+      select: { periodMonth: true },
+    })
+    if (!scope) throw new NotFoundException('Không tìm thấy bảng học phí')
+
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockTuitionMonth(tx, scope.periodMonth)
+      const st = await tx.tuitionStatement.findUnique({ where: { id: statementId }, include: { invoice: true } })
+      if (!st) throw new NotFoundException('Không tìm thấy bảng học phí')
+      if (st.status === 'paid') throw new BadRequestException('Không thể hủy bảng học phí đã thanh toán')
+      if (st.status === 'cancelled') return { message: 'Bảng học phí đã hủy' }
       if (st.invoice) {
         const invoice = await tx.invoice.updateMany({
           where: { id: st.invoice.id, status: 'unpaid' },
@@ -4759,9 +4937,8 @@ export class TrainingService {
         where: { statementId },
         data: { statementId: null },
       })
+      return { message: 'Đã hủy bảng học phí và hoàn lại số buổi bảo lưu (nếu có)' }
     })
-
-    return { message: 'Đã hủy bảng học phí và hoàn lại số buổi bảo lưu (nếu có)' }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

@@ -843,6 +843,26 @@ export class GenerateStatementsDto {
   applyReservedCredits?: boolean
 }
 
+export class AddBillingExtraSessionsDto {
+  @IsUUID()
+  studentId: string
+
+  @IsString()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'month phải theo định dạng YYYY-MM' })
+  month: string
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1, { message: 'Số buổi phát sinh phải từ 1 trở lên' })
+  @Max(31, { message: 'Số buổi phát sinh tối đa 31 buổi mỗi lần cộng' })
+  extraSessions: number
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  note?: string
+}
+
 export class MarkStatementPaidDto {
   @IsOptional()
   @IsString()

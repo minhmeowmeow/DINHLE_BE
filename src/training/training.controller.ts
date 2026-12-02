@@ -21,6 +21,7 @@ import { Throttle } from '@nestjs/throttler'
 import { AllowBranchEmployee, CurrentUser, Roles } from '../auth/decorators/index'
 import { TrainingService } from './training.service'
 import {
+  AddBillingExtraSessionsDto,
   CancelLeaveRequestDto,
   CancelStatementDto,
   CreateCoachDto,
@@ -435,6 +436,12 @@ export class TrainingController {
   async generateStatements(@Body() dto: GenerateStatementsDto, @Query('view') view?: string) {
     if (dto.month === '2026-12') await this.trainingService.confirmDecemberBillingRollover()
     return this.trainingService.generateStatements(dto, view !== 'count')
+  }
+
+  @Post('billing/add-extra-sessions')
+  @Roles('admin')
+  addBillingExtraSessions(@Body() dto: AddBillingExtraSessionsDto) {
+    return this.trainingService.addBillingExtraSessions(dto)
   }
 
   @Get('statements')
