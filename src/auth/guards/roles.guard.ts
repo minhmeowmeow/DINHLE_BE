@@ -84,6 +84,13 @@ export class RolesGuard implements CanActivate {
             throw new ForbiddenException('Tài khoản của bạn không được cấp quyền cho phân hệ này (hoặc đã bị Admin tắt)');
           }
         }
+
+        // Sau khi đã qua toàn bộ kiểm tra bật/tắt quyền, nhân viên quản lý được thực thi như Admin
+        // trên các phân hệ nghiệp vụ (giữ nguyên role='employee' trên /users để không thể sửa Admin hoặc tự bật quyền)
+        if (isManager && moduleKey !== 'accounts') {
+          user.originalRole = user.role;
+          user.role = 'admin';
+        }
       }
 
       return true;
