@@ -26,6 +26,40 @@ export class UsersController {
     })
   }
 
+  // GET /users/activity-logs — Chỉ Admin và Nhân viên quản lý
+  @Get('activity-logs')
+  @Roles('admin')
+  getActivityLogs(
+    @Query('userId') userId?: string,
+    @Query('module') module?: string,
+    @Query('search') search?: string,
+    @Query('page')   page?: string,
+    @Query('limit')  limit?: string,
+  ) {
+    return this.usersService.getActivityLogs({
+      userId,
+      module,
+      search,
+      page: page ? +page : 1,
+      limit: limit ? +limit : 30,
+    })
+  }
+
+  // GET /users/:id/activity-logs — Chỉ Admin và Nhân viên quản lý
+  @Get(':id/activity-logs')
+  @Roles('admin')
+  getUserActivityLogs(
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.usersService.getActivityLogs({
+      userId: id,
+      page: page ? +page : 1,
+      limit: limit ? +limit : 30,
+    })
+  }
+
   // GET /users/:id
   @Get(':id')
   @Roles('admin', 'employee')

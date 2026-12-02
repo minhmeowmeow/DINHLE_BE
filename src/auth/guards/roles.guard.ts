@@ -65,6 +65,9 @@ export class RolesGuard implements CanActivate {
 
         // Kiểm tra quyền theo phân hệ (module)
         const moduleKey = resolveModuleFromPath(url);
+        if (moduleKey === 'reports') {
+          throw new ForbiddenException('Chỉ tài khoản Admin mới có quyền xem phần Báo cáo');
+        }
         if (moduleKey) {
           const isRead = method === 'GET';
           let allowed = perms[moduleKey];
@@ -75,7 +78,7 @@ export class RolesGuard implements CanActivate {
               allowed = perms.bookings || perms.inventory || perms.sales;
             } else if (moduleKey === 'inventory' && /\/(warehouses|inventory\/warehouses)(\/|\?|$)/.test(url)) {
               allowed = perms.bookings || perms.sales || perms.inventory;
-            } else if (moduleKey === 'accounts') {
+            } else if (moduleKey === 'accounts' && !/activity-logs/.test(url)) {
               allowed = perms.bookings || perms.sales;
             }
           }

@@ -232,6 +232,61 @@ export class UsersService {
     return { message: 'Đổi mật khẩu thành công' }
   }
 
+  // ── GET /users/activity-logs ────────────────────────────────
+  async getActivityLogs(filters: {
+    userId?: string
+    module?: string
+    search?: string
+    page?: number
+    limit?: number
+  }) {
+    const { userId, module, search, page = 1, limit = 30 } = filters
+    const where: any = {}
+    if (userId) where.userId = userId
+    if (module && module !== 'all') where.module = module
+    if (search) {
+      where.OR = [
+        { username: { contains: search, mode: 'insensitive' } },
+        { userFullName: { contains: search, mode: 'insensitive' } },
+        { action: { contains: search, mode: 'insensitive' } },
+        { path: { contains: search, mode: 'insensitive' } },
+      ]
+    }
+
+    const [logs, total] = await Promise.all([
+      this.prisma.userActivityLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          user: { select: { id: true, fullName: true, username: true, role: true } },
+        },
+      }),
+      this.prisma.userActivityLog.count({ where }),
+    ])
+
+    return {
+      success: true,
+      data: logs.map((log) => ({
+        id: log.id,
+        userId: log.userId,
+        username: log.user?.username || log.username,
+        userFullName: log.user?.fullName || log.userFullName,
+        userRole: log.user?.role || log.userRole,
+        method: log.method,
+        path: log.path,
+        module: log.module,
+        action: log.action,
+        statusCode: log.statusCode,
+        ipAddress: log.ipAddress,
+        metadata: log.metadata,
+        createdAt: log.createdAt,
+      })),
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    }
+  }
+
   // ── DELETE /users/:id ───────────────────────────────────────
   async remove(id: string, actor?: any) {
     const current = await this.findOne(id)

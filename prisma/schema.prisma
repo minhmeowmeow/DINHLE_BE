@@ -9,6 +9,27 @@ datasource db {
   directUrl = env("DIRECT_DATABASE_URL")
 }
 
+model UserActivityLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String?  @map("user_id") @db.Uuid
+  username     String   @db.VarChar(50)
+  userFullName String   @map("user_full_name") @db.VarChar(100)
+  userRole     String   @map("user_role") @db.VarChar(30)
+  method       String   @db.VarChar(10)
+  path         String   @db.VarChar(255)
+  module       String   @db.VarChar(50)
+  action       String   @db.VarChar(255)
+  statusCode   Int      @default(200) @map("status_code")
+  ipAddress    String?  @map("ip_address") @db.VarChar(64)
+  metadata     Json?
+  createdAt    DateTime @default(now()) @map("created_at")
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt], map: "idx_activity_log_user_created")
+  @@index([createdAt], map: "idx_activity_log_created")
+  @@map("user_activity_logs")
+}
+
 model Branch {
   id               Int              @id @default(autoincrement())
   code             String?          @unique @db.VarChar(8)
@@ -114,6 +135,7 @@ model User {
   studentPriceLocks           StudentPriceHistory[]       @relation("StudentPriceLockedBy")
   leaveRequestsReviewed       StudentLeaveRequest[]       @relation("LeaveReviewedBy")
   leaveRequestsCancelled      StudentLeaveRequest[]       @relation("LeaveCancelledBy")
+  activityLogs                UserActivityLog[]
 
   @@map("users")
 }
@@ -1216,11 +1238,12 @@ model PackagePriceHistory {
 
 model StudentProfile {
   userId                String                @id @map("user_id") @db.Uuid
-  studentCode           String                @unique @map("student_code") @db.VarChar(20)
+  studentCode           String                @unique @map("student_code") @db.VarChar(24)
   branchId              Int?                  @map("branch_id")
   groupType             TrainingGroupType?    @map("group_type")
   trainingMode          TrainingMode          @default(monthly) @map("training_mode")
   audience              PackageAudience       @default(kid)
+  isGaChien             Boolean               @default(false) @map("is_ga_chien")
   packageId             Int?                  @map("package_id")
   lockedPricePerSession Decimal               @map("locked_price_per_session") @db.Decimal(12, 0)
   priceLockedAt         DateTime              @default(now()) @map("price_locked_at")
@@ -1252,7 +1275,7 @@ model StudentProfile {
 
 model StudentCodeSequence {
   branchId Int    @map("branch_id")
-  category String @db.VarChar(5)
+  category String @db.VarChar(8)
   lastNumber Int  @map("last_number")
   branch Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
 
@@ -1284,6 +1307,7 @@ model TrainingClass {
   classType       TrainingMode           @default(monthly) @map("class_type")
   groupType       TrainingGroupType?     @map("group_type")
   audience        PackageAudience        @default(kid)
+  isGaChien       Boolean                @default(false) @map("is_ga_chien")
   pricePerSession Decimal                @default(150000) @map("price_per_session") @db.Decimal(12, 0)
   extraSessionFee Decimal                @default(150000) @map("extra_session_fee") @db.Decimal(12, 0)
   packageId       Int?                   @map("package_id")

@@ -30,7 +30,7 @@ export const DEFAULT_MANAGER_PERMISSIONS: StaffPermissions = {
   inventory: true,
   training: true,
   courts: true,
-  reports: true,
+  reports: false,
   accounts: true,
   canView: true,
   canEdit: true,
@@ -74,7 +74,7 @@ export function resolveStaffPermissions(user: {
     inventory: bool('inventory'),
     training: bool('training'),
     courts: bool('courts'),
-    reports: bool('reports'),
+    reports: false, // Chỉ duy nhất Admin xem được phần Báo cáo
     accounts: bool('accounts'),
     canView: bool('canView'),
     canEdit: bool('canEdit'),
@@ -110,7 +110,7 @@ export function sanitizePermissionsInput(
     inventory: bool('inventory'),
     training: bool('training'),
     courts: bool('courts'),
-    reports: bool('reports'),
+    reports: false, // Chỉ duy nhất Admin xem được phần Báo cáo
     accounts: bool('accounts'),
     canView: bool('canView'),
     canEdit: bool('canEdit'),
@@ -126,7 +126,7 @@ export function resolveModuleFromPath(url: string): StaffModuleKey | null {
   if (/^\/(inventory|warehouses|transfers|suppliers|purchase-orders)(\/|$)/.test(path)) return 'inventory'
   if (/^\/training(\/|$)/.test(path)) return 'training'
   if (/^\/(courts|branches)(\/|$)/.test(path)) return 'courts'
-  if (/^\/(reports|analytics|dashboard|audit|document-audit)(\/|$)/.test(path)) return 'reports'
+  if (/^\/(stats|reports|analytics|dashboard|audit|document-audit)(\/|$)/.test(path)) return 'reports'
   if (/^\/users(\/|$)/.test(path)) return 'accounts'
   return null
 }
