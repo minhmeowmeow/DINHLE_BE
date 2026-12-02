@@ -74,6 +74,19 @@ SePay checkout form action uses `https://pay-sandbox.sepay.vn/v1/checkout/init` 
 
 The booking flow keeps the booking and court slots pending until SePay sends a paid incoming transfer that contains the invoice code, for example `BK-20260602-1234`, and the paid amount is at least the invoice amount.
 
+## AI assistant provider
+
+The AI assistant supports OpenAI Responses API-compatible providers. Configure these backend environment variables:
+
+```env
+OPENAI_API_KEY=
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-5.2
+OPENAI_ACTOR_AUTHORIZATION=
+```
+
+For PhoenixAI Codex, use its API base URL, model ID, and actor authorization value from the PhoenixAI setup instructions. Keep the API key in `OPENAI_API_KEY`; never expose it in frontend `NEXT_PUBLIC_*` variables.
+
 ## Run tests
 
 ```bash
