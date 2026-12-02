@@ -8,8 +8,12 @@ import {
 import { Prisma, TrainingGroupType, TrainingMode, PackageAudience } from '@prisma/client'
 import * as bcrypt from 'bcrypt'
 import { randomBytes } from 'node:crypto'
-import { assertTrainingScheduleAvailable, assertTrainingTime, getTrainingSchedulePreview, lockTrainingResources } from '../bookings/court-training-schedule'
+import {
+  assertTrainingScheduleAvailable, assertTrainingTime, assertWeeklyTrainingTime,
+  getTrainingSchedulePreview, lockTrainingResources, trainingHoursOnDay, type WeekdayHours,
+} from '../bookings/court-training-schedule'
 import { getBusinessNowParts } from '../common/business-time'
+import { tuitionTransferContent } from './tuition-transfer'
 import { PrismaService } from '../prisma/prisma.service'
 import {
   CancelLeaveRequestDto,
@@ -23,6 +27,7 @@ import {
   GenerateStatementsDto,
   MarkStatementPaidDto,
   OpenSessionDto,
+  RecordTuitionPaymentDetailsDto,
   PRIVATE_PACKAGE_QUOTAS,
   ReviewLeaveRequestDto,
   SaveSessionAttendanceDto,
@@ -38,6 +43,17 @@ const DEFAULT_KID_MONTHLY_SESSION_PRICE = 120000
 const DEFAULT_MONTHLY_SESSION_PRICE = 150000
 const DEFAULT_EXTRA_SESSION_FEE = 150000
 const DEFAULT_PRIVATE_SESSION_PRICE = 300000
+const billingEnrollmentSelect = {
+  classId: true, registeredWeekdays: true, startDate: true, joinedAt: true, leftAt: true, isActive: true,
+  class: { select: { name: true, weekdays: true } },
+} as const satisfies Prisma.ClassEnrollmentSelect
+const billingAttendanceSelect = {
+  id: true, status: true, isExtra: true, isMakeup: true, extraFeePaid: true, amount: true,
+} as const satisfies Prisma.AttendanceSelect
+const billingInvoiceSelect = {
+  id: true, code: true, status: true, totalSnapshot: true,
+} as const satisfies Prisma.InvoiceSelect
+const billingPackageSelect = { name: true, audience: true } as const
 
 @Injectable()
 export class TrainingService {
@@ -349,9 +365,21 @@ export class TrainingService {
     return `${prefix}@${digits}`
   }
 
-  private studentCategory(mode: TrainingMode, audience: PackageAudience, groupType?: TrainingGroupType | null) {
+  private gaChienTrack(
+    mode: TrainingMode, audience: PackageAudience, groupType?: TrainingGroupType | null,
+    requested?: boolean, previous = false,
+  ) {
+    const eligible = mode === 'monthly' && audience === 'kid' && !groupType
+    if (requested && !eligible) {
+      throw new BadRequestException('Lớp Gà Chiến áp dụng cho học viên nhỏ tuổi học theo tháng')
+    }
+    return eligible && (requested ?? previous)
+  }
+
+  private studentCategory(mode: TrainingMode, audience: PackageAudience, groupType?: TrainingGroupType | null, isGaChien = false) {
     if (groupType) return 'NHOM'
     if (mode === 'private') return 'RIENG'
+    if (isGaChien) return 'GACHIEN'
     return audience === 'kid' ? 'NHI' : 'LON'
   }
 
@@ -408,12 +436,14 @@ export class TrainingService {
     audience: 'kid' | 'adult',
     quota?: number | null,
     groupType?: TrainingGroupType | null,
+    isGaChien = false,
   ) {
     const groupLabel = groupType ? (groupType === 'family' ? 'Nhóm gia đình' : 'Nhóm bạn bè') : ''
     if (mode === 'private') {
       return ['Lớp kèm riêng', groupLabel, quota ? `Gói ${quota} buổi` : ''].filter(Boolean).join(' · ')
     }
     if (groupLabel) return groupLabel
+    if (isGaChien) return 'Lớp Gà Chiến · Học theo tháng'
     return audience === 'kid' ? 'Lớp Nhí · Học theo tháng' : 'Lớp Lớn · Học theo tháng'
   }
 
@@ -608,7 +638,8 @@ export class TrainingService {
         : null,
       trainingMode,
       audience,
-      programLabel: this.modeLabelVi(trainingMode, audience, quota, s.groupType),
+      isGaChien: Boolean(s.isGaChien),
+      programLabel: this.modeLabelVi(trainingMode, audience, quota, s.groupType, s.isGaChien),
       packageId: s.packageId ?? null,
       package: s.package
         ? {
@@ -644,12 +675,14 @@ export class TrainingService {
           classType: e.class.classType || 'monthly',
           groupType: e.class.groupType ?? null,
           audience: e.class.audience || audience,
+          isGaChien: Boolean(e.class.isGaChien),
           weekdays: classDays,
           registeredWeekdays,
           makeupWeekdays,
           startDate: this.toDateString(e.startDate ?? e.joinedAt),
           timeStart: e.class.timeStart,
           timeEnd: e.class.timeEnd,
+          weekdayHours: e.class.weekdayHours ?? [],
           extraSessionFee: hidePricing
             ? 0
             : this.toNumber(e.class.extraSessionFee || DEFAULT_EXTRA_SESSION_FEE),
@@ -756,6 +789,7 @@ export class TrainingService {
     filters: {
       trainingMode?: 'monthly' | 'private'
       audience?: 'kid' | 'adult'
+      isGaChien?: boolean
       packageId?: number
       classId?: number
       branchId?: number
@@ -769,6 +803,10 @@ export class TrainingService {
     const where: any = {}
     if (filters.trainingMode) where.trainingMode = filters.trainingMode
     if (filters.audience) where.audience = filters.audience
+    if (filters.isGaChien !== undefined) {
+      where.isGaChien = filters.isGaChien
+      where.groupType = null
+    }
     if (filters.packageId) where.packageId = Number(filters.packageId)
     if (filters.status) where.status = filters.status
     if (filters.classId) {
@@ -920,7 +958,7 @@ export class TrainingService {
         statementId: a.statementId,
         note: a.note,
       })),
-      statements: hidePricing ? [] : profile.statements.map((st) => this.mapStatement(st)),
+      statements: hidePricing ? [] : profile.statements.map((st) => this.mapStatement({ ...st, student: profile })),
     }
   }
 
@@ -952,12 +990,14 @@ export class TrainingService {
     const audience: 'kid' | 'adult' =
       dto.audience || targetClass?.audience || legacyPkg?.audience || 'kid'
     const groupType = targetClass ? targetClass.groupType ?? null : dto.groupType ?? null
+    const isGaChien = this.gaChienTrack(trainingMode, audience, groupType, dto.isGaChien, Boolean(targetClass?.isGaChien))
     const branch = await this.requireTrainingBranch(dto.branchId ?? targetClass?.branchId)
 
     if (targetClass && (
       branch.id !== targetClass.branchId ||
       (dto.groupType !== undefined && dto.groupType !== groupType) ||
       trainingMode !== targetClass.classType ||
+      isGaChien !== Boolean(targetClass.isGaChien) ||
       (!groupType && trainingMode === 'monthly' && audience !== targetClass.audience)
     )) {
       throw new BadRequestException('Học viên và lớp phải cùng cơ sở và loại lớp')
@@ -1013,7 +1053,7 @@ export class TrainingService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       const studentCode = await this.generateStudentCode(tx, branch,
-        this.studentCategory(trainingMode, audience, groupType))
+        this.studentCategory(trainingMode, audience, groupType, isGaChien))
 
       const email =
         dto.email?.trim().toLowerCase() ||
@@ -1054,12 +1094,13 @@ export class TrainingService {
           groupType,
           trainingMode,
           audience,
+          isGaChien,
           packageId: legacyPkg?.id ?? null,
           lockedPricePerSession: lockedPrice,
           priceLockedAt: now,
           startDate,
           packageTotalSessions,
-          packageStartedAt: now,
+          packageStartedAt: trainingMode === 'private' ? startDate : now,
           priorAttendedSessions: dto.priorAttendedSessions ?? 0,
           guardianName: dto.guardianName?.trim() || null,
           guardianPhone: contactPhone ? contactPhone.slice(0, 15) : null,
@@ -1106,7 +1147,7 @@ export class TrainingService {
       })
     })
 
-    const programLabel = this.modeLabelVi(trainingMode, audience, packageTotalSessions, groupType)
+    const programLabel = this.modeLabelVi(trainingMode, audience, packageTotalSessions, groupType, isGaChien)
 
     return {
       student: this.mapStudentSummary(result),
@@ -1118,7 +1159,7 @@ export class TrainingService {
         trainingMode,
         audience,
         lockedPricePerSession: this.toNumber(result!.lockedPricePerSession),
-        packageName: groupType ? programLabel : legacyPkg?.name ?? programLabel,
+        packageName: groupType || isGaChien ? programLabel : legacyPkg?.name ?? programLabel,
         packageTotalSessions,
         startDate: startDateStr,
         registeredWeekdays,
@@ -1139,10 +1180,11 @@ export class TrainingService {
     const nextAudience: 'kid' | 'adult' =
       dto.audience ?? (profile.audience as any) ?? 'kid'
     const nextGroupType = dto.groupType === undefined ? profile.groupType : dto.groupType
+    const isGaChien = this.gaChienTrack(nextMode, nextAudience, nextGroupType, dto.isGaChien, profile.isGaChien)
     const nextBranchId = dto.branchId ?? profile.branchId
-    const category = this.studentCategory(nextMode, nextAudience, nextGroupType)
+    const category = this.studentCategory(nextMode, nextAudience, nextGroupType, isGaChien)
     const needsCode = nextBranchId !== profile.branchId ||
-      category !== this.studentCategory(profile.trainingMode, profile.audience, profile.groupType)
+      category !== this.studentCategory(profile.trainingMode, profile.audience, profile.groupType, profile.isGaChien)
     const branch = nextBranchId && (needsCode || dto.branchId !== undefined)
       ? await this.requireTrainingBranch(nextBranchId)
       : null
@@ -1153,12 +1195,16 @@ export class TrainingService {
       })
       if (enrollments.some(({ class: cls }) => cls.branchId !== nextBranchId ||
         cls.classType !== nextMode || cls.groupType !== nextGroupType ||
+        Boolean(cls.isGaChien) !== isGaChien ||
         (!nextGroupType && nextMode === 'monthly' && cls.audience !== nextAudience))) {
         throw new BadRequestException('Hãy rời lớp đang học trước khi đổi sang cơ sở hoặc loại lớp khác')
       }
     }
     const modeChanged = nextMode !== profile.trainingMode
     const renewingPrivate = dto.renewPrivateSessions !== undefined
+    if (dto.packageStartedAt && nextMode !== 'private') {
+      throw new BadRequestException('Ngày bắt đầu gói chỉ áp dụng cho lớp kèm riêng')
+    }
 
     let nextTotal: number | null = profile.packageTotalSessions ?? null
     if (nextMode === 'monthly') {
@@ -1222,6 +1268,7 @@ export class TrainingService {
         data: {
           trainingMode: nextMode,
           audience: nextAudience,
+          isGaChien,
           groupType: nextGroupType,
           branchId: nextBranchId,
           studentCode,
@@ -1229,7 +1276,9 @@ export class TrainingService {
           priorAttendedSessions: nextPrior,
           lockedPricePerSession: nextPrice,
           ...(priceChanged && { priceLockedAt: now }),
-          ...((modeChanged || renewingPrivate) && { packageStartedAt: now }),
+          ...(dto.packageStartedAt
+            ? { packageStartedAt: this.parseDateOnly(dto.packageStartedAt) }
+            : (modeChanged || renewingPrivate) && { packageStartedAt: now }),
           ...(dto.startDate !== undefined && { startDate: this.parseDateOnly(dto.startDate) }),
           ...(dto.reservedCredits !== undefined && { reservedCredits: dto.reservedCredits }),
           ...(dto.guardianName !== undefined && {
@@ -1366,6 +1415,7 @@ export class TrainingService {
             classType: true,
             audience: true,
             weekdays: true,
+            weekdayHours: true,
             timeStart: true,
             timeEnd: true,
             isActive: true,
@@ -1670,12 +1720,8 @@ export class TrainingService {
               s.classId === cls.id &&
               s.sessionDate.toISOString().slice(0, 10) === wd.date,
           )
-          const gate = this.evaluateSessionTimeGate(
-            wd.date,
-            cls.timeStart,
-            cls.timeEnd,
-            user.role,
-          )
+          const { timeStart, timeEnd } = sess ?? trainingHoursOnDay(cls, wd.weekday)
+          const gate = this.evaluateSessionTimeGate(wd.date, timeStart, timeEnd, user.role)
           const isFinalized = Boolean(sess?.finalizedAt || sess?.status === 'completed')
           const attendedCount = sess
             ? sess.attendances.filter(
@@ -1692,8 +1738,8 @@ export class TrainingService {
             coachName: cls.coach.fullName,
             branchName: cls.branch.name,
             courtName: cls.court?.name ?? null,
-            timeStart: cls.timeStart,
-            timeEnd: cls.timeEnd,
+            timeStart,
+            timeEnd,
             date: wd.date,
             weekday: wd.weekday,
             scheduledHeadcount: hc.scheduledHeadcount,
@@ -1742,6 +1788,7 @@ export class TrainingService {
       classType,
       groupType: c.groupType ?? null,
       audience,
+      isGaChien: Boolean(c.isGaChien),
       pricePerSession: hidePricing
         ? 0
         : this.toNumber(c.pricePerSession || DEFAULT_MONTHLY_SESSION_PRICE),
@@ -1774,6 +1821,7 @@ export class TrainingService {
       weekdays: classDays,
       timeStart: c.timeStart,
       timeEnd: c.timeEnd,
+      weekdayHours: c.weekdayHours ?? [],
       capacity: c.capacity,
       enrolledCount: activeEnrollments.length,
       isActive: c.isActive,
@@ -1821,8 +1869,12 @@ export class TrainingService {
     if (filters.courtId) where.courtId = filters.courtId
     if (filters.category === 'group') where.groupType = { not: null }
     if (filters.category === 'private') Object.assign(where, { groupType: null, classType: 'private' })
-    if (filters.category === 'kid' || filters.category === 'adult') {
-      Object.assign(where, { groupType: null, classType: 'monthly', audience: filters.category })
+    if (filters.category === 'kid' || filters.category === 'adult' || filters.category === 'gachien') {
+      Object.assign(where, {
+        groupType: null, classType: 'monthly',
+        audience: filters.category === 'adult' ? 'adult' : 'kid',
+        isGaChien: filters.category === 'gachien',
+      })
     }
     if (user.role === 'employee') {
       if (!user.branchId) throw new ForbiddenException('Tài khoản chưa được gán cơ sở đào tạo')
@@ -1910,7 +1962,7 @@ export class TrainingService {
     const [existingSession, leaveRequests] = await Promise.all([
       this.prisma.classSession.findFirst({
         where: { classId, sessionDate },
-        select: { id: true, status: true, finalizedAt: true },
+        select: { id: true, status: true, finalizedAt: true, timeStart: true, timeEnd: true },
       }),
       this.prisma.studentLeaveRequest.findMany({
         where: { classId, leaveDate: sessionDate, status: { not: 'cancelled' } },
@@ -1926,7 +1978,8 @@ export class TrainingService {
       leaveRequests.filter((r) => r.status === 'approved').map((r) => r.studentId),
     )
     const headcount = this.computeClassHeadcountForDate(cls, dateStr, approvedSet)
-    const gate = this.evaluateSessionTimeGate(dateStr, cls.timeStart, cls.timeEnd, user.role)
+    const { timeStart, timeEnd } = existingSession ?? trainingHoursOnDay(cls, sessionDate.getUTCDay())
+    const gate = this.evaluateSessionTimeGate(dateStr, timeStart, timeEnd, user.role)
 
     return {
       date: dateStr,
@@ -1938,14 +1991,14 @@ export class TrainingService {
         classType: cls.classType,
         audience: cls.audience,
         weekdays: this.normalizeWeekdays(cls.weekdays),
-        timeStart: cls.timeStart,
-        timeEnd: cls.timeEnd,
+        timeStart,
+        timeEnd,
         coachName: cls.coach.fullName,
         branchName: cls.branch.name,
         courtName: cls.court?.name ?? null,
         packageName:
-          (cls.groupType ? null : cls.package?.name) ??
-          this.modeLabelVi(cls.classType, cls.audience, null, cls.groupType),
+          (cls.groupType || cls.isGaChien ? null : cls.package?.name) ??
+          this.modeLabelVi(cls.classType, cls.audience, null, cls.groupType, cls.isGaChien),
       },
       headcount: {
         scheduledHeadcount: headcount.scheduledHeadcount,
@@ -1973,8 +2026,9 @@ export class TrainingService {
     const hours = { timeStart: dto.timeStart, timeEnd: dto.timeEnd }
     const range = dto.date
       ? { ...hours, date: this.parseDateOnly(dto.date) }
-      : { ...hours, weekdays: this.normalizeWeekdays(dto.weekdays) }
-    assertTrainingTime(range)
+      : { ...hours, weekdays: this.normalizeWeekdays(dto.weekdays), weekdayHours: dto.weekdayHours }
+    if ('weekdays' in range && range.weekdays) assertWeeklyTrainingTime(range)
+    else assertTrainingTime(range)
     return getTrainingSchedulePreview(this.prisma, { courtId, coachId, classId, trialLessonId }, range, this.parseDateOnly(dto.weekStart))
   }
 
@@ -1991,6 +2045,7 @@ export class TrainingService {
 
     const classType: 'monthly' | 'private' = dto.classType || 'monthly'
     const audience: 'kid' | 'adult' = dto.audience || 'kid'
+    const isGaChien = this.gaChienTrack(classType, audience, dto.groupType, dto.isGaChien)
     const pricePerSession =
       dto.pricePerSession ??
       (classType === 'private'
@@ -2005,21 +2060,21 @@ export class TrainingService {
         : audience === 'kid'
           ? DEFAULT_KID_MONTHLY_SESSION_PRICE
           : DEFAULT_EXTRA_SESSION_FEE)
-    const range = { timeStart: dto.timeStart, timeEnd: dto.timeEnd, weekdays }
-    assertTrainingTime(range)
+    const range = { timeStart: dto.timeStart, timeEnd: dto.timeEnd, weekdays, weekdayHours: dto.weekdayHours }
+    assertWeeklyTrainingTime(range)
 
     const created = await this.prisma.$transaction(async (tx) => {
       await this.requireClassCourt(tx, dto.branchId, dto.courtId)
       if (dto.isActive !== false) {
         const scope = { courtId: dto.courtId, coachId: dto.coachId }
         await lockTrainingResources(tx, scope)
-        await assertTrainingScheduleAvailable(tx, scope, range)
+        await assertTrainingScheduleAvailable(tx, scope, range, true)
       }
 
       let code = dto.code?.trim().toUpperCase()
       if (!code) {
         const count = await tx.trainingClass.count()
-        const prefix = `LOP-${this.studentCategory(classType, audience, dto.groupType)}`
+        const prefix = `LOP-${this.studentCategory(classType, audience, dto.groupType, isGaChien)}`
         code = `${prefix}-${String(count + 1).padStart(2, '0')}`
       }
 
@@ -2033,6 +2088,7 @@ export class TrainingService {
           classType,
           groupType: dto.groupType,
           audience,
+          isGaChien,
           pricePerSession,
           extraSessionFee,
           packageId: dto.packageId ?? null,
@@ -2040,6 +2096,7 @@ export class TrainingService {
           branchId: dto.branchId,
           courtId: dto.courtId,
           weekdays,
+          weekdayHours: dto.weekdayHours?.map(({ weekday, timeStart, timeEnd }) => ({ weekday, timeStart, timeEnd })) ?? [],
           timeStart: dto.timeStart,
           timeEnd: dto.timeEnd,
           capacity: dto.capacity ?? (classType === 'private' ? 4 : 14),
@@ -2071,11 +2128,12 @@ export class TrainingService {
       const classType = dto.classType ?? existing.classType
       const audience = dto.audience ?? existing.audience
       const groupType = dto.groupType === undefined ? existing.groupType : dto.groupType
+      const isGaChien = this.gaChienTrack(classType, audience, groupType, dto.isGaChien, existing.isGaChien)
       if (dto.branchId !== undefined || dto.courtId !== undefined || dto.isActive === true) {
         await this.requireClassCourt(tx, branchId, courtId)
       }
       if (branchId !== existing.branchId || classType !== existing.classType ||
-        audience !== existing.audience || groupType !== existing.groupType) {
+        audience !== existing.audience || groupType !== existing.groupType || isGaChien !== Boolean(existing.isGaChien)) {
         const enrolled = await tx.classEnrollment.findMany({
           where: { classId, isActive: true },
           include: { student: true },
@@ -2083,6 +2141,7 @@ export class TrainingService {
         if (enrolled.some(({ student }) =>
           student.branchId !== branchId || student.trainingMode !== classType ||
           student.groupType !== groupType ||
+          Boolean(student.isGaChien) !== isGaChien ||
           (!groupType && classType === 'monthly' && student.audience !== audience),
         )) {
           throw new BadRequestException('Hãy cập nhật cơ sở và loại lớp của các học viên đang học trước')
@@ -2103,17 +2162,23 @@ export class TrainingService {
       }
       const timeStart = dto.timeStart ?? existing.timeStart
       const timeEnd = dto.timeEnd ?? existing.timeEnd
+      const oldHours = (Array.isArray(existing.weekdayHours) ? existing.weekdayHours : []) as WeekdayHours[]
+      const weekdayHours = dto.weekdayHours ?? oldHours.filter((slot) => weekdays.includes(slot.weekday))
+      const range = { timeStart, timeEnd, weekdays, weekdayHours }
+      assertWeeklyTrainingTime(range)
       const coachId = dto.coachId ?? existing.coachId
       const isActive = dto.isActive ?? existing.isActive
-      const scheduleChanged = courtId !== existing.courtId || coachId !== existing.coachId || timeStart !== existing.timeStart ||
-        timeEnd !== existing.timeEnd || weekdays.join() !== currentWeekdays.join()
+      const scheduleChanged = courtId !== existing.courtId || coachId !== existing.coachId ||
+        weekdays.join() !== currentWeekdays.join() || weekdays.some((day) => {
+          const before = trainingHoursOnDay(existing, day)
+          const after = trainingHoursOnDay(range, day)
+          return before.timeStart !== after.timeStart || before.timeEnd !== after.timeEnd
+        })
       if (scheduleChanged || (!existing.isActive && isActive)) {
-        const range = { timeStart, timeEnd, weekdays }
-        assertTrainingTime(range)
         if (isActive) {
           const scope = { courtId, coachId, classId }
           await lockTrainingResources(tx, scope)
-          await assertTrainingScheduleAvailable(tx, scope, range)
+          await assertTrainingScheduleAvailable(tx, scope, range, true)
         }
       }
 
@@ -2124,12 +2189,14 @@ export class TrainingService {
           ...(dto.classType !== undefined && { classType: dto.classType }),
           ...(dto.groupType !== undefined && { groupType }),
           ...(dto.audience !== undefined && { audience: dto.audience }),
+          ...(isGaChien !== Boolean(existing.isGaChien) && { isGaChien }),
           ...(dto.pricePerSession !== undefined && { pricePerSession: dto.pricePerSession }),
           ...(dto.extraSessionFee !== undefined && { extraSessionFee: dto.extraSessionFee }),
           ...(dto.coachId !== undefined && { coachId: dto.coachId }),
           ...(dto.branchId !== undefined && { branchId: dto.branchId }),
           ...(dto.courtId !== undefined && { courtId: dto.courtId }),
           ...(dto.weekdays !== undefined && { weekdays }),
+          ...((dto.weekdays !== undefined || dto.weekdayHours !== undefined) && { weekdayHours }),
           ...(dto.timeStart !== undefined && { timeStart: dto.timeStart }),
           ...(dto.timeEnd !== undefined && { timeEnd: dto.timeEnd }),
           ...(dto.capacity !== undefined && { capacity: dto.capacity }),
@@ -2193,6 +2260,7 @@ export class TrainingService {
 
     const wrongMode = students.find((s) => s.branchId !== cls.branchId ||
       s.trainingMode !== cls.classType || s.groupType !== cls.groupType ||
+      Boolean(s.isGaChien) !== Boolean(cls.isGaChien) ||
       (!cls.groupType && cls.classType === 'monthly' && s.audience !== cls.audience))
     if (wrongMode) {
       throw new BadRequestException(
@@ -2419,8 +2487,10 @@ export class TrainingService {
 
     const dateStr = dto.sessionDate?.slice(0, 10) || this.todayDateString()
     const sessionDate = this.parseDateOnly(dateStr)
-    const timeStart = dto.timeStart || cls.timeStart
-    const timeEnd = dto.timeEnd || cls.timeEnd
+    const weekday = sessionDate.getUTCDay()
+    const hours = trainingHoursOnDay(cls, weekday)
+    const timeStart = dto.timeStart || hours.timeStart
+    const timeEnd = dto.timeEnd || hours.timeEnd
 
     // Ràng buộc: HLV chỉ được mở sổ điểm danh khi đã đến đúng giờ bắt đầu buổi học!
     const gate = this.evaluateSessionTimeGate(dateStr, timeStart, timeEnd, user.role)
@@ -2445,7 +2515,8 @@ export class TrainingService {
         this.assertCoachOwnsClass(current, user)
 
         const courtId = dto.courtId ?? current.courtId
-        const range = { timeStart: dto.timeStart || current.timeStart, timeEnd: dto.timeEnd || current.timeEnd, date: sessionDate }
+        const currentHours = trainingHoursOnDay(current, weekday)
+        const range = { timeStart: dto.timeStart || currentHours.timeStart, timeEnd: dto.timeEnd || currentHours.timeEnd, date: sessionDate }
         assertTrainingTime(range)
         const currentGate = this.evaluateSessionTimeGate(dateStr, range.timeStart, range.timeEnd, user.role)
         if (!currentGate.canOpen) {
@@ -2457,8 +2528,8 @@ export class TrainingService {
         if (alreadyOpen) return alreadyOpen
         if (dto.courtId) await this.requireClassCourt(tx, current.branchId, courtId)
 
-        const matchesClass = courtId === current.courtId && range.timeStart === current.timeStart &&
-          range.timeEnd === current.timeEnd && this.normalizeWeekdays(current.weekdays).includes(sessionDate.getUTCDay())
+        const matchesClass = courtId === current.courtId && range.timeStart === currentHours.timeStart &&
+          range.timeEnd === currentHours.timeEnd && this.normalizeWeekdays(current.weekdays).includes(weekday)
         const scope = { courtId, coachId: current.coachId, classId: matchesClass ? classId : undefined }
         // A regular attendance record can still be opened for a class that has already taken place.
         if (!matchesClass || !currentGate.hasEndedTime) {
@@ -2805,8 +2876,8 @@ export class TrainingService {
         extraSessionFee: hidePricing ? 0 : extraFeeDefault,
         weekdays: classDays,
         packageName:
-          (session.class.groupType ? null : session.class.package?.name) ??
-          this.modeLabelVi(classType, audience, null, session.class.groupType),
+          (session.class.groupType || session.class.isGaChien ? null : session.class.package?.name) ??
+          this.modeLabelVi(classType, audience, null, session.class.groupType, session.class.isGaChien),
         coachName: session.class.coach.fullName,
         branchName: session.class.branch.name,
         courtName: session.class.court?.name ?? null,
@@ -3452,8 +3523,8 @@ export class TrainingService {
       guardianPhone: st.student?.guardianPhone ?? null,
       billingType: mode,
       packageName:
-        st.student?.package?.name ??
-        this.modeLabelVi(mode, audience, st.student?.packageTotalSessions),
+        (st.student?.isGaChien ? null : st.student?.package?.name) ??
+        this.modeLabelVi(mode, audience, st.student?.packageTotalSessions, st.student?.groupType, st.student?.isGaChien),
       periodMonth: st.periodMonth,
       scheduledSessions: st.scheduledSessions ?? 0,
       scheduledDates: Array.isArray(st.scheduledDates) ? st.scheduledDates : [],
@@ -3471,6 +3542,8 @@ export class TrainingService {
       note: st.note,
       issuedAt: st.issuedAt,
       paidAt: st.paidAt,
+      transferContent: st.transferContent ?? null,
+      hasReceipt: Boolean(st.receipt),
       invoice: st.invoice
         ? {
             id: st.invoice.id,
@@ -3533,7 +3606,7 @@ export class TrainingService {
       return {
         mode,
         audience,
-        programLabel: this.modeLabelVi(mode, audience, null),
+        programLabel: this.modeLabelVi(mode, audience, null, s.groupType, s.isGaChien),
         scheduledSessions: calc.scheduledSessions,
         scheduledDates: calc.scheduledDates,
         scheduleBreakdown: calc.breakdownByClass,
@@ -3553,7 +3626,8 @@ export class TrainingService {
         estimatedTotal,
       }
     } else {
-      const pkgStartMonth = this.toDateString(s.packageStartedAt ?? s.createdAt).slice(0, 7)
+      const packageStart = getBusinessNowParts(new Date(s.packageStartedAt ?? s.createdAt)).dateToken
+      const pkgStartMonth = packageStart.slice(0, 7)
       const quota = s.packageTotalSessions ?? 10
       const shouldBillPackageThisMonth = pkgStartMonth === month
       const scheduledSessions = shouldBillPackageThisMonth ? quota : 0
@@ -3568,7 +3642,7 @@ export class TrainingService {
         scheduledDates: [] as string[],
         scheduleBreakdown: [],
         midMonthApplied: false,
-        effectiveStartDate: this.toDateString(s.packageStartedAt ?? s.createdAt),
+        effectiveStartDate: packageStart,
         reservedDeductedCount: 0,
         baseTuitionAmount,
         attendedCount: attended.length,
@@ -3585,23 +3659,46 @@ export class TrainingService {
     }
   }
 
-  async previewMonthlyBilling(month: string) {
-    const { start, endExclusive } = this.monthDateRange(month)
-    const currentMonth = this.currentMonthString()
-    const existingMonthCount = await this.prisma.tuitionStatement.count({
-      where: { periodMonth: month, status: { not: 'cancelled' }, totalAmount: { gt: 0 } },
+  async getDecemberBillingRolloverStatus() {
+    const outstanding = await this.prisma.tuitionStatement.aggregate({
+      where: {
+        periodMonth: '2026-11',
+        totalAmount: { gt: 0 },
+        status: { notIn: ['paid', 'cancelled'] },
+      },
+      _count: { _all: true },
+      _sum: { totalAmount: true },
     })
-    const useActualStatementsOnly = month < currentMonth || existingMonthCount > 0
+
+    return {
+      unpaidCount: outstanding._count._all,
+      unpaidAmount: Number(outstanding._sum.totalAmount ?? 0),
+    }
+  }
+
+  async confirmDecemberBillingRollover() {
+    const { unpaidCount } = await this.getDecemberBillingRolloverStatus()
+    if (unpaidCount > 0) {
+      throw new ConflictException(
+        `Còn ${unpaidCount} học viên chưa thanh toán học phí tháng 11. Vui lòng hoàn tất thanh toán để chuyển sang tháng 12.`,
+      )
+    }
+    return { month: '2026-12' }
+  }
+
+  async previewMonthlyBilling(month: string, tableOnly = false) {
+    const { start, endExclusive } = this.monthDateRange(month)
+    const actualStatement: Prisma.TuitionStatementWhereInput = {
+      periodMonth: month, status: { not: 'cancelled' }, totalAmount: { gt: 0 },
+    }
+    const useActualStatementsOnly = month < this.currentMonthString() ||
+      Boolean(await this.prisma.tuitionStatement.findFirst({ where: actualStatement, select: { id: true } }))
 
     const students = await this.prisma.studentProfile.findMany({
       where: useActualStatementsOnly
         ? {
             statements: {
-              some: {
-                periodMonth: month,
-                status: { not: 'cancelled' },
-                totalAmount: { gt: 0 },
-              },
+              some: actualStatement,
             },
           }
         : {
@@ -3609,17 +3706,19 @@ export class TrainingService {
             startDate: { lt: endExclusive },
           },
       include: {
-        user: true,
-        package: true,
-        enrollments: { include: { class: true } },
+        user: { select: { fullName: true } },
+        package: { select: billingPackageSelect },
+        enrollments: { select: billingEnrollmentSelect },
         attendances: {
           where: { session: { sessionDate: { gte: start, lt: endExclusive } } },
-          include: { madeUpBy: { select: { id: true } } },
+          select: billingAttendanceSelect,
         },
         statements: {
-          where: { periodMonth: month, status: { not: 'cancelled' }, totalAmount: { gt: 0 } },
-          include: { invoice: true },
+          where: actualStatement,
+          omit: { scheduledDates: tableOnly },
+          include: { invoice: { select: billingInvoiceSelect }, receipt: { select: { statementId: true } } },
         },
+        branch: { select: { code: true, name: true } },
       },
       orderBy: { studentCode: 'asc' },
     })
@@ -3635,6 +3734,10 @@ export class TrainingService {
         guardianName: s.guardianName,
         guardianPhone: s.guardianPhone,
         trainingMode: calc.mode,
+        audience: s.audience,
+        groupType: s.groupType,
+        isGaChien: s.isGaChien,
+        transferContent: tuitionTransferContent(s, month),
         packageName: calc.programLabel,
         lockedPricePerSession: calc.unitPrice,
         scheduledSessions: existingSt ? existingSt.scheduledSessions : calc.scheduledSessions,
@@ -3686,36 +3789,73 @@ export class TrainingService {
       unpaidAmount: Math.max(0, totalAmount - paidAmount),
     }
 
-    return { summary, items: rows }
+    return {
+      summary,
+      items: tableOnly ? rows.map((row) => ({
+        studentId: row.studentId,
+        studentCode: row.studentCode,
+        fullName: row.fullName,
+        trainingMode: row.trainingMode,
+        audience: row.audience,
+        groupType: row.groupType,
+        isGaChien: row.isGaChien,
+        transferContent: row.transferContent,
+        packageName: row.packageName,
+        lockedPricePerSession: row.lockedPricePerSession,
+        scheduledSessions: row.scheduledSessions,
+        scheduleBreakdown: row.scheduleBreakdown.map(({ classId, className, registeredWeekdays }) =>
+          ({ classId, className, registeredWeekdays })),
+        midMonthApplied: row.midMonthApplied,
+        effectiveStartDate: row.effectiveStartDate,
+        reservedDeductedCount: row.reservedDeductedCount,
+        attendedCount: row.attendedCount,
+        makeupCount: row.makeupCount,
+        absentCount: row.absentCount,
+        extraSessionsCount: row.extraSessionsCount,
+        extraUnpaidCount: row.extraUnpaidCount,
+        estimatedTotal: row.estimatedTotal,
+        statement: row.statement && {
+          id: row.statement.id,
+          studentName: row.statement.studentName,
+          studentCode: row.statement.studentCode,
+          periodMonth: row.statement.periodMonth,
+          totalAmount: row.statement.totalAmount,
+          status: row.statement.status,
+          paymentMethod: row.statement.paymentMethod,
+          paidAt: row.statement.paidAt,
+          transferContent: row.statement.transferContent,
+          hasReceipt: row.statement.hasReceipt,
+          invoice: row.statement.invoice,
+        },
+      })) : rows,
+    }
   }
 
-  async generateStatements(dto: GenerateStatementsDto) {
+  async generateStatements(dto: GenerateStatementsDto, includeStatements = true) {
     const { start, endExclusive } = this.monthDateRange(dto.month)
-    const studentWhere: any = {}
-    if (dto.studentIds?.length) {
-      studentWhere.userId = { in: dto.studentIds }
-    } else {
-      studentWhere.status = 'active'
-    }
-
     const students = await this.prisma.studentProfile.findMany({
-      where: studentWhere,
+      where: {
+        ...(dto.studentIds?.length ? { userId: { in: dto.studentIds } } : { status: 'active' }),
+        statements: { none: { periodMonth: dto.month, status: { not: 'cancelled' } } },
+      },
       include: {
-        user: true,
-        package: true,
-        enrollments: { include: { class: true } },
+        user: { select: { fullName: true, phone: true, email: true } },
+        package: { select: billingPackageSelect },
+        enrollments: { select: billingEnrollmentSelect },
         attendances: {
           where: { session: { sessionDate: { gte: start, lt: endExclusive } } },
+          select: billingAttendanceSelect,
         },
         statements: {
           where: { periodMonth: dto.month },
-          include: { invoice: true },
+          select: { id: true, status: true, invoice: { select: billingInvoiceSelect } },
         },
       },
     })
 
-    const generated: any[] = []
-    const monthCompact = dto.month.replace('-', '')
+    const generated: ReturnType<TrainingService['mapStatement']>[] = []
+    let generatedCount = 0
+    const codePrefix = `BKHP-${dto.month.replace('-', '')}-`
     const applyReserved = dto.applyReservedCredits !== false
 
     for (const s of students) {
@@ -3727,8 +3867,8 @@ export class TrainingService {
 
       const totalAmount = calc.estimatedTotal
       const unitPrice = calc.unitPrice
-      const shortSeq = s.studentCode.split('-').pop() || s.studentCode.slice(-4)
-      const stCode = `BKHP-${monthCompact}-${shortSeq}`
+      const studentStatementCode = `${codePrefix}${s.studentCode}`
+      const stCode = studentStatementCode.length <= 30 ? studentStatementCode : `${codePrefix}${randomBytes(9).toString('hex')}`
 
       const stResult = await this.prisma.$transaction(async (tx) => {
         const status = totalAmount > 0 ? 'issued' : 'paid'
@@ -3736,12 +3876,9 @@ export class TrainingService {
 
         if (calc.reservedDeductedCount > 0) {
           await tx.studentProfile.update({
-            where: { userId: s.userId },
+            where: { userId: s.userId, reservedCredits: { gte: calc.reservedDeductedCount } },
             data: {
-              reservedCredits: Math.max(
-                0,
-                (s.reservedCredits ?? 0) - calc.reservedDeductedCount,
-              ),
+              reservedCredits: { decrement: calc.reservedDeductedCount },
             },
           })
         }
@@ -3759,13 +3896,13 @@ export class TrainingService {
           baseTuitionAmount: calc.baseTuitionAmount,
           unitPriceSnapshot: unitPrice,
           totalAmount,
-          status: status as any,
+          status,
           paidAt,
-        }
+        } satisfies Prisma.TuitionStatementUpdateInput
 
         const statement = existing
           ? await tx.tuitionStatement.update({
-              where: { id: existing.id },
+              where: { id: existing.id, status: 'cancelled' },
               data: {
                 ...statementData,
                 issuedAt: new Date(),
@@ -3788,6 +3925,7 @@ export class TrainingService {
           })
         }
 
+        let invoice = existing?.invoice ?? null
         if (totalAmount > 0) {
           const customerPhone = (s.guardianPhone || s.user.phone || '0900000000').slice(0, 15)
           const itemDesc =
@@ -3801,8 +3939,9 @@ export class TrainingService {
           )
 
           if (existing?.invoice) {
-            await tx.invoice.update({
+            invoice = await tx.invoice.update({
               where: { id: existing.invoice.id },
+              select: billingInvoiceSelect,
               data: {
                 subtotalSnapshot: totalAmount,
                 totalSnapshot: totalAmount,
@@ -3823,7 +3962,8 @@ export class TrainingService {
             })
           } else {
             const invoiceCode = await this.generateInvoiceCode(tx)
-            await tx.invoice.create({
+            invoice = await tx.invoice.create({
+              select: billingInvoiceSelect,
               data: {
                 code: invoiceCode,
                 tuitionStatementId: statement.id,
@@ -3849,21 +3989,16 @@ export class TrainingService {
           }
         }
 
-        return tx.tuitionStatement.findUnique({
-          where: { id: statement.id },
-          include: {
-            student: { include: { user: true, package: true } },
-            invoice: true,
-          },
-        })
+        return includeStatements ? this.mapStatement({ ...statement, student: s, invoice }) : null
       })
 
-      if (stResult) generated.push(this.mapStatement(stResult))
+      generatedCount += 1
+      if (stResult) generated.push(stResult)
     }
 
     return {
       month: dto.month,
-      generatedCount: generated.length,
+      generatedCount,
       statements: generated,
     }
   }
@@ -3893,16 +4028,25 @@ export class TrainingService {
     })
     if (!st) throw new NotFoundException('Không tìm thấy bảng học phí')
     if (st.status === 'paid') return { message: 'Bảng học phí đã được thanh toán trước đó' }
+    if (st.status !== 'issued') throw new BadRequestException('Bảng học phí chưa được chốt hoặc đã hủy')
 
     const method = dto.paymentMethod?.trim() || 'cash'
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (st.invoice) {
+        const invoice = await tx.invoice.updateMany({
+          where: { id: st.invoice.id, status: 'unpaid' },
+          data: { status: 'paid', paymentMethod: method },
+        })
+        if (!invoice.count) throw new ConflictException('Trạng thái hóa đơn đã thay đổi. Vui lòng tải lại.')
+      }
       const res = await tx.tuitionStatement.update({
-        where: { id: statementId },
+        where: { id: statementId, status: 'issued' },
         data: {
           status: 'paid',
-          paidAt: new Date(),
+          paidAt: dto.paidAt ? new Date(dto.paidAt) : new Date(),
           paymentMethod: method,
+          transferContent: method === 'cash' ? null : dto.transferContent?.trim() || null,
           ...(dto.note !== undefined && { note: dto.note?.trim() || null }),
         },
         include: {
@@ -3916,17 +4060,47 @@ export class TrainingService {
         data: { extraFeePaid: true },
       })
 
-      if (st.invoice) {
-        await tx.invoice.update({
-          where: { id: st.invoice.id },
-          data: { status: 'paid', paymentMethod: method },
-        })
-      }
-
       return res
     })
 
     return this.mapStatement(updated)
+  }
+
+  async recordTuitionPaymentDetails(statementId: string, dto: RecordTuitionPaymentDetailsDto) {
+    const updated = await this.prisma.tuitionStatement.updateMany({
+      where: { id: statementId, status: 'paid', paidAt: null },
+      data: { paidAt: new Date(dto.paidAt), transferContent: dto.transferContent?.trim() || null },
+    })
+    if (!updated.count) throw new ConflictException('Bảng học phí đã có thời gian thanh toán hoặc chưa thanh toán')
+    return { message: 'Đã lưu thời gian thanh toán' }
+  }
+
+  async saveTuitionReceipt(statementId: string, bytes: Buffer) {
+    const mimeType =
+      bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? 'image/jpeg'
+        : bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? 'image/png'
+          : bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp'
+            : null
+    if (!mimeType) throw new BadRequestException('Ảnh bill phải là ảnh JPG, PNG hoặc WebP')
+
+    const statement = await this.prisma.tuitionStatement.findUnique({
+      where: { id: statementId },
+      select: { id: true },
+    })
+    if (!statement) throw new NotFoundException('Không tìm thấy bảng học phí')
+    const data = { mimeType, image: Uint8Array.from(bytes) }
+    await this.prisma.tuitionReceipt.upsert({
+      where: { statementId },
+      create: { statementId, ...data },
+      update: data,
+    })
+    return { hasReceipt: true }
+  }
+
+  async getTuitionReceipt(statementId: string) {
+    const receipt = await this.prisma.tuitionReceipt.findUnique({ where: { statementId } })
+    if (!receipt) throw new NotFoundException('Chưa có ảnh bill')
+    return { mimeType: receipt.mimeType, image: Buffer.from(receipt.image).toString('base64') }
   }
 
   async cancelStatement(statementId: string, dto: CancelStatementDto) {
@@ -3938,8 +4112,24 @@ export class TrainingService {
     if (st.status === 'paid') {
       throw new BadRequestException('Không thể hủy bảng học phí đã thanh toán')
     }
+    if (st.status === 'cancelled') return { message: 'Bảng học phí đã hủy' }
 
     await this.prisma.$transaction(async (tx) => {
+      if (st.invoice) {
+        const invoice = await tx.invoice.updateMany({
+          where: { id: st.invoice.id, status: 'unpaid' },
+          data: { status: 'cancelled' },
+        })
+        if (!invoice.count) throw new ConflictException('Trạng thái hóa đơn đã thay đổi. Vui lòng tải lại.')
+      }
+      const cancelled = await tx.tuitionStatement.updateMany({
+        where: { id: statementId, status: 'issued' },
+        data: {
+          status: 'cancelled',
+          note: dto.note?.trim() || 'Đã hủy bảng chốt để cập nhật lại lịch học / điểm danh',
+        },
+      })
+      if (!cancelled.count) throw new ConflictException('Trạng thái bảng học phí đã thay đổi. Vui lòng tải lại.')
       if (st.reservedDeductedCount > 0) {
         await tx.studentProfile.update({
           where: { userId: st.studentId },
@@ -3950,19 +4140,6 @@ export class TrainingService {
         where: { statementId },
         data: { statementId: null },
       })
-      await tx.tuitionStatement.update({
-        where: { id: statementId },
-        data: {
-          status: 'cancelled',
-          note: dto.note?.trim() || 'Đã hủy bảng chốt để cập nhật lại lịch học / điểm danh',
-        },
-      })
-      if (st.invoice) {
-        await tx.invoice.update({
-          where: { id: st.invoice.id },
-          data: { status: 'cancelled' },
-        })
-      }
     })
 
     return { message: 'Đã hủy bảng học phí và hoàn lại số buổi bảo lưu (nếu có)' }
@@ -3980,6 +4157,7 @@ export class TrainingService {
       include: {
         user: true,
         package: true,
+        branch: { select: { code: true, name: true } },
         enrollments: { include: { class: true } },
         attendances: {
           where: { session: { sessionDate: { gte: start, lt: endExclusive } } },
@@ -4048,6 +4226,7 @@ export class TrainingService {
         status: detail.status,
         trainingMode: detail.trainingMode,
         audience: detail.audience,
+        isGaChien: detail.isGaChien,
         programLabel: detail.programLabel,
         package: detail.package,
         lockedPricePerSession: detail.lockedPricePerSession,
@@ -4080,7 +4259,9 @@ export class TrainingService {
       pendingMakeups,
       reservedAttendances,
       attendances: detail.attendances,
-      statements: detail.statements,
+      statements: detail.statements.map((st) => st.status === 'issued'
+        ? { ...st, transferContent: tuitionTransferContent(rawProfile, st.periodMonth) }
+        : st),
     }
   }
 
@@ -4110,7 +4291,7 @@ export class TrainingService {
     }
 
     if (!existing || existing.status === 'cancelled') {
-      await this.generateStatements({ month, studentIds: [userId], applyReservedCredits: true })
+      await this.generateStatements({ month, studentIds: [userId], applyReservedCredits: true }, false)
     }
 
     const ready = await this.prisma.tuitionStatement.findUnique({
@@ -4245,11 +4426,12 @@ export class TrainingService {
         if (myDays.length > 0 && !myDays.includes(todayDow)) continue
       }
 
-      const startMin = this.parseHhMmToMinutes(cls.timeStart)
-      const endMin = this.parseHhMmToMinutes(cls.timeEnd)
+      const { timeStart, timeEnd } = trainingHoursOnDay(cls, todayDow)
+      const startMin = this.parseHhMmToMinutes(timeStart)
+      const endMin = this.parseHhMmToMinutes(timeEnd)
       const diffToStart = startMin - nowMinutes
       const todaySession =
-        cls.sessions.find((s) => s.timeStart === cls.timeStart) || cls.sessions[0]
+        cls.sessions.find((s) => s.timeStart === timeStart) || cls.sessions[0]
       const isCompleted = Boolean(
         todaySession?.finalizedAt || todaySession?.status === 'completed',
       )
@@ -4264,8 +4446,8 @@ export class TrainingService {
             severity: diffToStart <= 10 ? 'critical' : 'warning',
             title:
               diffToStart <= 10 ? '⏰ Sắp vào ca dạy (dưới 10 phút)!' : '⏳ Sắp đến giờ lên lớp',
-            message: `Còn ${diffToStart} phút nữa bắt đầu "${cls.name}" (${cls.timeStart} – ${cls.timeEnd}) tại ${cls.branch.name}${cls.court ? ' · ' + cls.court.name : ''}.`,
-            timeLabel: `Bắt đầu ${cls.timeStart} hôm nay`,
+            message: `Còn ${diffToStart} phút nữa bắt đầu "${cls.name}" (${timeStart} – ${timeEnd}) tại ${cls.branch.name}${cls.court ? ' · ' + cls.court.name : ''}.`,
+            timeLabel: `Bắt đầu ${timeStart} hôm nay`,
             createdAt: Date.now(),
             href: `/coach/classes/${cls.id}`,
           })
@@ -4276,8 +4458,8 @@ export class TrainingService {
             soundType: 'upcoming',
             severity: 'info',
             title: '⏳ HLV sắp đến giờ dạy',
-            message: `${cls.coach.fullName} sắp vào dạy "${cls.name}" lúc ${cls.timeStart} (còn ${diffToStart} phút) tại ${cls.branch.name}.`,
-            timeLabel: `Ca ${cls.timeStart} – ${cls.timeEnd}`,
+            message: `${cls.coach.fullName} sắp vào dạy "${cls.name}" lúc ${timeStart} (còn ${diffToStart} phút) tại ${cls.branch.name}.`,
+            timeLabel: `Ca ${timeStart} – ${timeEnd}`,
             createdAt: Date.now(),
             href: `/coach/classes/${cls.id}`,
           })
@@ -4288,8 +4470,8 @@ export class TrainingService {
             soundType: 'upcoming',
             severity: 'info',
             title: '🏸 Sắp đến giờ học cầu lông',
-            message: `Còn ${diffToStart} phút nữa vào lớp "${cls.name}" (${cls.timeStart} – ${cls.timeEnd}) cùng ${cls.coach.fullName}.`,
-            timeLabel: `Hôm nay ${cls.timeStart}`,
+            message: `Còn ${diffToStart} phút nữa vào lớp "${cls.name}" (${timeStart} – ${timeEnd}) cùng ${cls.coach.fullName}.`,
+            timeLabel: `Hôm nay ${timeStart}`,
             createdAt: Date.now(),
             href: '/student',
           })
@@ -4309,8 +4491,8 @@ export class TrainingService {
               minutesSinceStart >= 15
                 ? '🚨 Đã vào ca dạy – Chưa chốt sổ điểm danh!'
                 : '🔔 Đã đến giờ dạy – Sổ điểm danh đã mở',
-            message: `Lớp "${cls.name}" (${cls.timeStart} – ${cls.timeEnd}) đã đến giờ. Vui lòng mở sổ điểm danh và chốt vào cuối buổi!`,
-            timeLabel: `Giờ dạy ${cls.timeStart} hôm nay`,
+            message: `Lớp "${cls.name}" (${timeStart} – ${timeEnd}) đã đến giờ. Vui lòng mở sổ điểm danh và chốt vào cuối buổi!`,
+            timeLabel: `Giờ dạy ${timeStart} hôm nay`,
             createdAt: Date.now(),
             href: `/coach/classes/${cls.id}`,
           })
@@ -4324,8 +4506,8 @@ export class TrainingService {
               minutesSinceStart >= 15
                 ? `⚠️ HLV chưa chốt điểm danh (${minutesSinceStart} phút)`
                 : '🔔 HLV đã đến giờ lên lớp',
-            message: `${cls.coach.fullName} phụ trách "${cls.name}" (${cls.timeStart} – ${cls.timeEnd} · ${cls.branch.name}), hiện chưa chốt sổ cuối buổi.`,
-            timeLabel: `Ca ${cls.timeStart} hôm nay`,
+            message: `${cls.coach.fullName} phụ trách "${cls.name}" (${timeStart} – ${timeEnd} · ${cls.branch.name}), hiện chưa chốt sổ cuối buổi.`,
+            timeLabel: `Ca ${timeStart} hôm nay`,
             createdAt: Date.now(),
             href: `/coach/classes/${cls.id}`,
           })

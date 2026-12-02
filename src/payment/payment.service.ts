@@ -35,7 +35,7 @@ export class PaymentService {
             id: true, studentId: true, status: true, periodMonth: true,
             student: {
               select: {
-                trainingMode: true, audience: true,
+                trainingMode: true, audience: true, isGaChien: true,
                 user: { select: { fullName: true } },
                 branch: { select: { code: true, name: true } },
               },
@@ -368,6 +368,7 @@ export class PaymentService {
               select: {
                 trainingMode: true,
                 audience: true,
+                isGaChien: true,
                 user: { select: { fullName: true } },
                 branch: { select: { code: true, name: true } },
               },
@@ -604,6 +605,7 @@ export class PaymentService {
               select: {
                 trainingMode: true,
                 audience: true,
+                isGaChien: true,
                 user: { select: { fullName: true } },
                 branch: { select: { code: true, name: true } },
               },

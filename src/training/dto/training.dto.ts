@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -111,6 +112,10 @@ export class UpdatePackageDto {
 }
 
 export class CreateStudentDto {
+  @IsOptional()
+  @IsBoolean()
+  isGaChien?: boolean
+
   @IsString()
   fullName: string
 
@@ -212,6 +217,15 @@ export class CreateStudentDto {
 }
 
 export class UpdateStudentDto {
+  @IsOptional()
+  @IsBoolean()
+  isGaChien?: boolean
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  packageStartedAt?: string
+
   @ValidateIf((_object, value) => value !== undefined)
   @Type(() => Number)
   @IsInt()
@@ -358,7 +372,24 @@ export class UpdateCoachDto {
   newPassword?: string
 }
 
+class TrainingWeekdayHoursDto {
+  @IsInt()
+  @Min(0)
+  @Max(6)
+  weekday: number
+
+  @Matches(/^\d{2}:\d{2}$/)
+  timeStart: string
+
+  @Matches(/^\d{2}:\d{2}$/)
+  timeEnd: string
+}
+
 export class CreateTrainingClassDto {
+  @IsOptional()
+  @IsBoolean()
+  isGaChien?: boolean
+
   @IsOptional()
   @IsEnum(TrainingGroupType)
   groupType?: TrainingGroupType
@@ -415,6 +446,13 @@ export class CreateTrainingClassDto {
   @Min(0, { each: true })
   @Max(6, { each: true })
   weekdays: number[]
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(7)
+  @ValidateNested({ each: true })
+  @Type(() => TrainingWeekdayHoursDto)
+  weekdayHours?: TrainingWeekdayHoursDto[]
 
   @IsString()
   @Matches(/^\d{2}:\d{2}$/, { message: 'timeStart phải theo định dạng HH:mm' })
@@ -473,6 +511,13 @@ export class TrainingSchedulePreviewDto {
   @Max(6, { each: true })
   weekdays: number[]
 
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(7)
+  @ValidateNested({ each: true })
+  @Type(() => TrainingWeekdayHoursDto)
+  weekdayHours?: TrainingWeekdayHoursDto[]
+
   @Matches(/^\d{2}:\d{2}$/)
   timeStart: string
 
@@ -485,6 +530,10 @@ export class TrainingSchedulePreviewDto {
 }
 
 export class UpdateTrainingClassDto {
+  @IsOptional()
+  @IsBoolean()
+  isGaChien?: boolean
+
   @IsOptional()
   @IsEnum(TrainingGroupType)
   groupType?: TrainingGroupType | null
@@ -536,6 +585,13 @@ export class UpdateTrainingClassDto {
   @Min(0, { each: true })
   @Max(6, { each: true })
   weekdays?: number[]
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(7)
+  @ValidateNested({ each: true })
+  @Type(() => TrainingWeekdayHoursDto)
+  weekdayHours?: TrainingWeekdayHoursDto[]
 
   @IsOptional()
   @IsString()
@@ -726,8 +782,29 @@ export class MarkStatementPaidDto {
   paymentMethod?: string
 
   @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/)
+  paidAt?: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  transferContent?: string
+
+  @IsOptional()
   @IsString()
   note?: string
+}
+
+export class RecordTuitionPaymentDetailsDto {
+  @IsDateString({ strict: true })
+  @Matches(/T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/)
+  paidAt: string
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  transferContent?: string
 }
 
 export class CancelStatementDto {

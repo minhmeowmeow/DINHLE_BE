@@ -2,7 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { CourtsService } from '../courts/courts.service';
 import { checkSlotConflict } from './booking.helpers';
 import { BookingsService } from './bookings.service';
-import { assertTrainingScheduleAvailable, getTrainingSchedulePreview } from './court-training-schedule';
+import { assertTrainingScheduleAvailable, getCourtReservations, getTrainingSchedulePreview } from './court-training-schedule';
 import { FixedScheduleCycle, OccurrenceAction, PaymentMethod } from './dto/booking.dto';
 import { FixedScheduleService } from './fixed-schedule.service';
 
@@ -61,6 +61,29 @@ describe('training reservations on the court schedule', () => {
     expect(db.classSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { sessionDate: differentDay, status: { not: 'cancelled' }, court: { is: { id: court.id } } },
     }));
+  });
+
+  it('uses weekday overrides for court reservations and for proposed class conflicts', async () => {
+    const weekday = day.getUTCDay();
+    const nextDay = (weekday + 1) % 7;
+    const weekdayHours = [{ weekday, timeStart: '08:00', timeEnd: '10:00' }];
+    db.trainingClass.findMany.mockResolvedValue([{
+      ...weekly, weekdays: [weekday, nextDay], weekdayHours,
+    }]);
+
+    const slots = await new CourtsService(db).getSlots(court.id, '2099-03-14');
+    expect(slots.filter(({ status }) => status === 'training').map(({ time }) => time))
+      .toEqual(['08:00', '09:00']);
+
+    db.trainingClass.findMany.mockResolvedValue([]);
+    db.booking.findMany.mockResolvedValue([
+      { bookingDate: day, timeStart: '08:30', timeEnd: '09:30' },
+      { bookingDate: day, timeStart: '17:30', timeEnd: '18:30' },
+    ]);
+    const result = await getTrainingSchedulePreview(db, { courtId: court.id }, {
+      ...weekly, weekdays: [weekday, nextDay], weekdayHours,
+    }, day);
+    expect(result.conflicts).toEqual([expect.objectContaining({ timeStart: '08:30' })]);
   });
 
   it('locks the court and rejects new bookings that overlap the minutes of a class', async () => {
@@ -125,13 +148,18 @@ describe('training reservations on the court schedule', () => {
     db.trainingClass.findMany.mockResolvedValue([]);
     db.fixedScheduleOccurrence.findMany.mockResolvedValue([{
       occurrenceDate: day, timeStart: '18:15', timeEnd: '18:45',
+      court: { name: 'Sân 1' },
+      fixedSchedule: { customerName: 'Khách lịch cố định', user: null },
     }]);
     const scope = { courtId: court.id };
     const schedule = { timeStart: '18:30', timeEnd: '19:30', weekdays: weekly.weekdays };
     const preview = await getTrainingSchedulePreview(db, scope, schedule, new Date('2099-03-01'));
 
     expect(preview.entries).toEqual([]);
-    expect(preview.conflicts).toEqual([expect.objectContaining({ date: '2099-03-14', kind: 'fixed', timeStart: '18:15' })]);
+    expect(preview.conflicts).toEqual([expect.objectContaining({
+      date: '2099-03-14', kind: 'fixed', timeStart: '18:15', courtName: 'Sân 1',
+      owner: { name: 'Khách lịch cố định', account: null },
+    })]);
     await expect(assertTrainingScheduleAvailable(db, scope, schedule)).rejects.toThrow('Lịch cố định');
     await expect(checkSlotConflict(db, court.id, day, ['18:00'], { timeStart: '18:00', timeEnd: '19:00' }))
       .resolves.toEqual([{ time: '18:00', status: 'booked', bookedBy: 'Lịch cố định' }]);
@@ -141,14 +169,53 @@ describe('training reservations on the court schedule', () => {
     const scope = { courtId: court.id, coachId: 'coach-1', classId: 10 };
     const schedule = { timeStart: '17:30', timeEnd: '19:00', weekdays: weekly.weekdays };
     db.trainingClass.findMany.mockResolvedValue([]);
+    const coach = { fullName: 'HLV thử', username: 'hlv_thu' };
     db.classSession.findMany.mockResolvedValue([
       { classId: 10, courtId: court.id, sessionDate: day, class: { name: 'Lớp đang sửa', coachId: scope.coachId }, ...schedule },
-      { classId: 20, courtId: 2, court: { name: 'Sân 2' }, sessionDate: day, class: { name: 'Lớp kèm', coachId: scope.coachId }, timeStart: '18:45', timeEnd: '19:30' },
+      {
+        classId: 20, courtId: 2, court: { name: 'Sân 2' }, sessionDate: day,
+        class: { name: 'Lớp kèm', coachId: scope.coachId, coach }, timeStart: '18:45', timeEnd: '19:30',
+      },
     ]);
 
     const preview = await getTrainingSchedulePreview(db, scope, schedule, day);
-    expect(preview.conflicts).toEqual([expect.objectContaining({ resource: 'coach', label: 'Lớp kèm · Sân 2' })]);
+    expect(preview.conflicts).toEqual([expect.objectContaining({
+      resource: 'coach', label: 'Lớp kèm', courtName: 'Sân 2',
+      owner: { name: 'HLV thử', account: coach },
+    })]);
     await expect(assertTrainingScheduleAvailable(db, scope, schedule)).rejects.toThrow('Huấn luyện viên');
+  });
+
+  it('shows who booked or holds a court in training conflicts and keeps account details out of public reservations', async () => {
+    const scope = { courtId: court.id };
+    const account = { fullName: 'Người dùng thử', username: 'tai_khoan_thu' };
+    db.trainingClass.findMany.mockResolvedValue([]);
+    db.booking.findMany.mockResolvedValue([{
+      bookingDate: day, timeStart: '17:00', timeEnd: '18:00', status: 'pending',
+      customerName: 'Khách đứng tên', user: account, court: { name: 'Sân 1' },
+    }]);
+    db.courtSlot.findMany.mockResolvedValue([{
+      slotDate: day, time: '18:00', status: 'hold', bookedBy: 'Khách giữ chỗ', court: { name: 'Sân 1' },
+    }]);
+    const requested = { date: day, timeStart: '17:30', timeEnd: '18:30' };
+
+    const { conflicts } = await getTrainingSchedulePreview(db, scope, requested, day);
+    expect(conflicts).toEqual([
+      expect.objectContaining({
+        kind: 'hold', label: 'Đặt sân lẻ đang giữ chỗ', courtName: 'Sân 1',
+        owner: { name: 'Khách đứng tên', account },
+      }),
+      expect.objectContaining({ kind: 'hold', owner: { name: 'Khách giữ chỗ', account: null } }),
+    ]);
+    await expect(assertTrainingScheduleAvailable(db, scope, requested, true)).rejects.toThrow(
+      'Sân 1 bị trùng với Đặt sân lẻ đang giữ chỗ (17:00–18:00, ngày 14/03/2099). Người đứng tên Khách đứng tên · Tài khoản Người dùng thử @tai_khoan_thu',
+    );
+    await expect(assertTrainingScheduleAvailable(db, scope, requested)).rejects.not.toThrow('@tai_khoan_thu');
+    expect(await getCourtReservations(db, court.id, day)).toEqual([
+      expect.not.objectContaining({ owner: expect.anything() }),
+      expect.not.objectContaining({ owner: expect.anything() }),
+    ]);
+    expect(db.booking.findMany.mock.lastCall[0].select).not.toHaveProperty('user');
   });
 
   it('checks a legacy one-off booking with no end time using its booked slots', async () => {
@@ -166,11 +233,15 @@ describe('training reservations on the court schedule', () => {
   it('shows published trial sessions on the court board and checks conflicts in both directions', async () => {
     db.trainingClass.findMany.mockResolvedValue([]);
     db.trainingTrialLesson.findMany.mockResolvedValue([{
-      title: 'Học thử', courtId: court.id, startsAt: new Date('2099-03-14T08:30:00Z'), endsAt: new Date('2099-03-14T09:30:00Z'),
+      title: 'Buổi làm quen', coachName: 'HLV thử', courtId: court.id,
+      startsAt: new Date('2099-03-14T08:30:00Z'), endsAt: new Date('2099-03-14T09:30:00Z'),
     }]);
     const schedule = { timeStart: '15:45', timeEnd: '16:45', date: day };
     const preview = await getTrainingSchedulePreview(db, { courtId: court.id }, schedule, day);
-    expect(preview.conflicts).toEqual([expect.objectContaining({ kind: 'training', date: '2099-03-14', timeStart: '15:30', timeEnd: '16:30' })]);
+    expect(preview.conflicts).toEqual([expect.objectContaining({
+      kind: 'trial', label: 'Buổi làm quen', date: '2099-03-14', timeStart: '15:30', timeEnd: '16:30',
+      owner: { name: 'HLV thử', account: null },
+    })]);
     await expect(checkSlotConflict(db, court.id, day, ['16:00'])).resolves.toEqual([
       { time: '16:00', status: 'training', bookedBy: 'Lịch học' },
     ]);

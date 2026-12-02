@@ -3,14 +3,20 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Param,
   ParseIntPipe,
+  ParseFilePipe,
+  ParseUUIDPipe,
   Patch,
   Post,
   Put,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common'
+import { FileInterceptor } from '@nestjs/platform-express'
 import { Throttle } from '@nestjs/throttler'
 import { AllowBranchEmployee, CurrentUser, Roles } from '../auth/decorators/index'
 import { TrainingService } from './training.service'
@@ -26,6 +32,7 @@ import {
   GenerateStatementsDto,
   MarkStatementPaidDto,
   OpenSessionDto,
+  RecordTuitionPaymentDetailsDto,
   ReviewLeaveRequestDto,
   SaveSessionAttendanceDto,
   StudentCheckoutSepayDto,
@@ -90,6 +97,7 @@ export class TrainingController {
     @Query('tuitionStatus') tuitionStatus: 'paid' | 'unpaid' | undefined,
     @Query('search') search: string | undefined,
     @CurrentUser() user: any,
+    @Query('isGaChien') isGaChien?: string,
   ) {
     return this.trainingService.listStudents(
       {
@@ -102,6 +110,7 @@ export class TrainingController {
         periodMonth,
         tuitionStatus,
         search,
+        isGaChien: isGaChien === undefined ? undefined : isGaChien === 'true',
       },
       user,
     )
@@ -380,14 +389,27 @@ export class TrainingController {
   // ── Monthly & Private Package Billing ──────────────────────────────────────
   @Get('billing/preview')
   @Roles('admin')
-  previewMonthlyBilling(@Query('month') month: string) {
-    return this.trainingService.previewMonthlyBilling(month)
+  previewMonthlyBilling(@Query('month') month: string, @Query('view') view?: string) {
+    return this.trainingService.previewMonthlyBilling(month, view === 'table')
+  }
+
+  @Get('billing/december-rollover')
+  @Roles('admin')
+  getDecemberBillingRolloverStatus() {
+    return this.trainingService.getDecemberBillingRolloverStatus()
+  }
+
+  @Post('billing/december-rollover')
+  @Roles('admin')
+  confirmDecemberBillingRollover() {
+    return this.trainingService.confirmDecemberBillingRollover()
   }
 
   @Post('statements/generate')
   @Roles('admin')
-  generateStatements(@Body() dto: GenerateStatementsDto) {
-    return this.trainingService.generateStatements(dto)
+  async generateStatements(@Body() dto: GenerateStatementsDto, @Query('view') view?: string) {
+    if (dto.month === '2026-12') await this.trainingService.confirmDecemberBillingRollover()
+    return this.trainingService.generateStatements(dto, view !== 'count')
   }
 
   @Get('statements')
@@ -404,6 +426,32 @@ export class TrainingController {
   @Roles('admin')
   markStatementPaid(@Param('id') id: string, @Body() dto: MarkStatementPaidDto) {
     return this.trainingService.markStatementPaid(id, dto)
+  }
+
+  @Patch('statements/:id/payment-details')
+  @Roles('admin')
+  recordTuitionPaymentDetails(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RecordTuitionPaymentDetailsDto,
+  ) {
+    return this.trainingService.recordTuitionPaymentDetails(id, dto)
+  }
+
+  @Get('statements/:id/receipt')
+  @Roles('admin')
+  @Header('Cache-Control', 'private, no-store')
+  getTuitionReceipt(@Param('id', ParseUUIDPipe) id: string) {
+    return this.trainingService.getTuitionReceipt(id)
+  }
+
+  @Put('statements/:id/receipt')
+  @Roles('admin')
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  saveTuitionReceipt(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile(new ParseFilePipe()) file: Express.Multer.File,
+  ) {
+    return this.trainingService.saveTuitionReceipt(id, file.buffer)
   }
 
   @Patch('statements/:id/cancel')

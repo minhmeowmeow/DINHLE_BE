@@ -35,10 +35,12 @@ export class ConsultationService {
           classType: true,
           groupType: true,
           audience: true,
+          isGaChien: true,
           pricePerSession: true,
           extraSessionFee: true,
           packageId: true,
           weekdays: true,
+          weekdayHours: true,
           timeStart: true,
           timeEnd: true,
           capacity: true,
@@ -118,6 +120,7 @@ export class ConsultationService {
               classType: true,
               groupType: true,
               audience: true,
+              isGaChien: true,
               packageId: true,
               package: { select: { name: true, isTrial: true } },
             },
@@ -171,7 +174,9 @@ export class ConsultationService {
       : cls
       ? cls.classType === 'private'
         ? 'Lớp kèm riêng (Gói 5/10/15/20 buổi)'
-        : cls.audience === 'kid'
+        : cls.isGaChien
+          ? 'Lớp Gà Chiến học theo tháng'
+          : cls.audience === 'kid'
           ? 'Lớp Nhí học theo tháng'
           : 'Lớp Lớn học theo tháng'
       : null
@@ -193,8 +198,8 @@ export class ConsultationService {
         source: 'website',
         packageId: pkg?.id ?? cls?.packageId ?? trial?.packageId ?? null,
         classId: cls?.id ?? null,
-        packageName:
-          pkg?.name ?? cls?.package?.name ?? trial?.package?.name ?? fallbackModeName,
+        packageName: cls?.isGaChien ? fallbackModeName
+          : pkg?.name ?? cls?.package?.name ?? trial?.package?.name ?? fallbackModeName,
         className: cls?.name ?? null,
         trialLessonId: trial?.id ?? null,
         trialTitle: trial?.title ?? null,

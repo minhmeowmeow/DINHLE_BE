@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing'
 import { Reflector } from '@nestjs/core'
-import { ValidationPipe, type INestApplication } from '@nestjs/common'
+import { ConflictException, ValidationPipe, type INestApplication } from '@nestjs/common'
 import request from 'supertest'
 import { RolesGuard } from '../auth/guards/roles.guard'
 import { TrialLessonController } from './trial-lesson.controller'
@@ -13,7 +13,15 @@ import { ConsultationService } from './consultation.service'
 describe('Training management permissions', () => {
   let app: INestApplication
   const trial = { list: jest.fn(() => []), create: jest.fn(() => ({ id: 1 })), update: jest.fn(() => ({ id: 1 })), remove: jest.fn(() => ({ success: true })) }
-  const course = { createPackage: jest.fn(() => ({ id: 1 })), updatePackage: jest.fn(() => ({ id: 1 })), deletePackage: jest.fn(() => ({ success: true })), previewClassSchedule: jest.fn(() => ({ entries: [], conflicts: [], conflictCount: 0 })) }
+  const course = {
+    createPackage: jest.fn(() => ({ id: 1 })),
+    updatePackage: jest.fn(() => ({ id: 1 })),
+    deletePackage: jest.fn(() => ({ success: true })),
+    previewClassSchedule: jest.fn(() => ({ entries: [], conflicts: [], conflictCount: 0 })),
+    getDecemberBillingRolloverStatus: jest.fn(async () => ({ unpaidCount: 1, unpaidAmount: 120000 })),
+    confirmDecemberBillingRollover: jest.fn(async () => ({ month: '2026-12' })),
+    generateStatements: jest.fn(),
+  }
   const consultation = { create: jest.fn(() => ({ receiptId: 'a9757e60-38d1-490f-9380-fb945cff82df' })), list: jest.fn(() => []), update: jest.fn() }
   const payload = { packageId: 1, title: 'Trial A', startsAt: '2099-12-01T10:00:00Z', endsAt: '2099-12-01T11:00:00Z', location: 'Test court', courtId: 2, capacity: 12, fee: 0 }
   beforeAll(async () => {
@@ -65,6 +73,29 @@ describe('Training management permissions', () => {
     await preview().set('x-test-role', 'admin').send({ ...schedule, weekStart: '2099-02-30' }).expect(400)
     await preview().set('x-test-role', 'admin').send(schedule).expect(200)
     expect(course.previewClassSchedule).toHaveBeenCalledTimes(1)
+  })
+
+  it('restricts the December rollover to admins and applies the same check to December billing', async () => {
+    const server = app.getHttpServer()
+    const path = '/training/billing/december-rollover'
+    const generateDecember = () => request(server).post('/training/statements/generate?view=count')
+      .set('x-test-role', 'admin').send({ month: '2026-12' })
+
+    await request(server).get(path).set('x-test-role', 'employee').expect(403)
+    await request(server).post(path).set('x-test-role', 'employee').expect(403)
+    await request(server).get(path).set('x-test-role', 'admin').expect(200, {
+      unpaidCount: 1, unpaidAmount: 120000,
+    })
+
+    course.confirmDecemberBillingRollover.mockRejectedValueOnce(new ConflictException())
+      .mockRejectedValueOnce(new ConflictException())
+    await request(server).post(path).set('x-test-role', 'admin').expect(409)
+    await generateDecember().expect(409)
+    expect(course.generateStatements).not.toHaveBeenCalled()
+
+    await request(server).post(path).set('x-test-role', 'admin').expect(201, { month: '2026-12' })
+    await generateDecember().expect(201)
+    expect(course.generateStatements).toHaveBeenCalledWith(expect.objectContaining({ month: '2026-12' }), false)
   })
 
   it('takes consultation account association from the request identity', async () => {

@@ -855,7 +855,7 @@ async function main() {
   }> = [
     {
       code: 'V1-GACHIEN',
-      name: 'Lớp Nhí - Gà Chiến (T7 - CN 14:00-16:00)',
+      name: 'Lớp Gà Chiến (T7 - CN 14:00-16:00)',
       classType: 'monthly',
       groupType: null,
       audience: 'kid',
@@ -1008,6 +1008,7 @@ async function main() {
       data: {
         ...def,
         branchId,
+        isGaChien: def.code === 'V1-GACHIEN',
         isActive: true,
       },
     });
@@ -1100,6 +1101,7 @@ async function main() {
 
   const categoryCounters: Record<string, number> = {
     NHI: 0,
+    GACHIEN: 0,
     LON: 0,
     RIENG: 0,
   };
@@ -1126,8 +1128,7 @@ async function main() {
   const preparedStudents = allStudents.map((st) => {
     const hasNhiTag = st.rawNames.some((n) => /\(nhí\)/i.test(n));
     const isKid = st.primarySection === 'gachien' || st.primarySection === 'nhi';
-    const category =
-      st.primarySection === 'rieng' ? 'RIENG' : isKid ? 'NHI' : 'LON';
+    const category = { rieng: 'RIENG', gachien: 'GACHIEN', nhi: 'NHI', lon: 'LON' }[st.primarySection];
     const packageId = st.primarySection === 'rieng' ? null : isKid ? pkgNhi.id : pkgLon.id;
     const packageTotalSessions = st.primarySection === 'rieng' ? 10 : null;
     categoryCounters[category] += 1;
@@ -1162,7 +1163,7 @@ async function main() {
     }
     usedPhones.add(userPhone);
 
-    // Strictly apply section pricing: Lớp Nhí (Gà Chiến + Nhí) = 120k, Lớp Lớn = 150k, Lớp Kèm Riêng = 300k
+    // Lớp Nhí và Lớp Gà Chiến cùng đơn giá 120k, Lớp Lớn 150k, Lớp Kèm Riêng 300k.
     const lockedPrice = st.primarySection === 'rieng' ? 300000 : isKid ? 120000 : 150000;
 
     const latestRow = st.t11Row ?? st.t10Row!;
@@ -1254,6 +1255,7 @@ async function main() {
           branchId,
           trainingMode: item.st.primarySection === 'rieng' ? 'private' : 'monthly',
           audience: item.isKid ? 'kid' : 'adult',
+          isGaChien: item.category === 'GACHIEN',
           packageId: item.packageId,
           packageTotalSessions: item.packageTotalSessions,
           lockedPricePerSession: item.lockedPrice,
@@ -1519,7 +1521,7 @@ async function main() {
         paymentMethod,
         note: ps.row.note || null,
         issuedAt,
-        paidAt: ps.row.isPaid ? issuedAt : null,
+        paidAt: null,
       },
     });
     statementIdMap.set(`${ps.student.userId}::${ps.periodMonth}`, stmt.id);
@@ -1673,6 +1675,7 @@ async function main() {
   };
   const groupPriceCounts = {
     nhi120k: createdStudents.filter((s) => s.studentCode.includes('-NHI-') && s.lockedPrice === 120000).length,
+    gaChien120k: createdStudents.filter((s) => s.studentCode.includes('-GACHIEN-') && s.lockedPrice === 120000).length,
     lon150k: createdStudents.filter((s) => s.studentCode.includes('-LON-') && s.lockedPrice === 150000).length,
     rieng300k: createdStudents.filter((s) => s.studentCode.includes('-RIENG-') && s.lockedPrice === 300000).length,
   };

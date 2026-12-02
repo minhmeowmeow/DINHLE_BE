@@ -7,11 +7,13 @@ import {
 } from '../common/business-time';
 
 type TimeRange = { timeStart: string; timeEnd: string };
+export type WeekdayHours = TimeRange & { weekday: number };
+type ClassHours = TimeRange & { weekdayHours?: unknown };
 type CourtTrainingRange = TimeRange & { courtId: number; className: string };
 type CourtScope =
   | { courtId: number; branchId?: never }
   | { courtId?: never; branchId: number };
-type WeeklyRange = TimeRange & { weekdays: number[] };
+type WeeklyRange = TimeRange & { weekdays: number[]; weekdayHours?: WeekdayHours[] };
 type TrainingRange = WeeklyRange | (TimeRange & { date: Date });
 type TrainingScope = {
   courtId: number | null;
@@ -20,12 +22,24 @@ type TrainingScope = {
   trialLessonId?: number;
 };
 type ReservationDates = Date | { gte: Date; lt?: Date };
+type ScheduleAccount = { fullName: string; username: string };
+type ScheduleOwner = { name: string; account: ScheduleAccount | null };
 type ScheduleEntry = TimeRange & {
-  kind: 'training' | 'fixed' | 'booking' | 'hold';
+  kind: 'training' | 'trial' | 'fixed' | 'booking' | 'hold';
   label: string;
   resource: 'court' | 'coach' | 'both';
+  courtName?: string;
+  owner?: ScheduleOwner | null;
 };
 type DatedEntry = ScheduleEntry & { date: string };
+
+const scheduleAccountSelect = { fullName: true, username: true } as const;
+const bookingOwnerSelect = { customerName: true, user: { select: scheduleAccountSelect } } as const;
+
+function scheduleOwner(name?: string | null, account?: ScheduleAccount | null): ScheduleOwner | null {
+  const fullName = name?.trim() || account?.fullName;
+  return fullName ? { name: fullName, account: account ?? null } : null;
+}
 
 function minutes(time: string) {
   const [hour, minute] = time.split(':').map(Number);
@@ -56,6 +70,26 @@ export function assertTrainingTime(range: TimeRange) {
     throw new BadRequestException(
       'Giờ kết thúc buổi học phải sau giờ bắt đầu và đúng định dạng HH:mm',
     );
+  }
+}
+
+export function trainingHoursOnDay(schedule: ClassHours, weekday: number): TimeRange {
+  const hours = Array.isArray(schedule.weekdayHours)
+    ? (schedule.weekdayHours as WeekdayHours[]).find((slot) => slot.weekday === weekday)
+    : undefined;
+  const { timeStart, timeEnd } = hours ?? schedule;
+  return { timeStart, timeEnd };
+}
+
+export function assertWeeklyTrainingTime(range: WeeklyRange) {
+  assertTrainingTime(range);
+  const seen = new Set<number>();
+  for (const hours of range.weekdayHours ?? []) {
+    if (seen.has(hours.weekday) || !range.weekdays.includes(hours.weekday)) {
+      throw new BadRequestException('Mỗi ngày mở lớp chỉ được cấu hình một khung giờ');
+    }
+    assertTrainingTime(hours);
+    seen.add(hours.weekday);
   }
 }
 
@@ -101,6 +135,7 @@ export async function getCourtTrainingRanges(
             courtId: true,
             name: true,
             weekdays: true,
+            weekdayHours: true,
             timeStart: true,
             timeEnd: true,
           },
@@ -131,9 +166,9 @@ export async function getCourtTrainingRanges(
   ]);
 
   return [
-    ...classes.flatMap(({ courtId, name, weekdays, timeStart, timeEnd }) =>
-      courtId !== null && meetsOn(weekdays, date.getUTCDay())
-        ? [{ courtId, className: name, timeStart, timeEnd }]
+    ...classes.flatMap((cls) =>
+      cls.courtId !== null && meetsOn(cls.weekdays, date.getUTCDay())
+        ? [{ courtId: cls.courtId, className: cls.name, ...trainingHoursOnDay(cls, date.getUTCDay()) }]
         : [],
     ),
     ...sessions.flatMap(({ courtId, class: cls, timeStart, timeEnd }) =>
@@ -215,6 +250,7 @@ export async function getCourtReservations(
   courtId: number,
   dates: ReservationDates,
   excludedBookingId?: string,
+  includeOwners = false,
 ): Promise<DatedEntry[]> {
   const [bookings, standaloneSlots, occurrences] = await Promise.all([
     db.booking.findMany({
@@ -231,6 +267,12 @@ export async function getCourtReservations(
         fixedScheduleId: true,
         fixedOccurrenceId: true,
         status: true,
+        ...(includeOwners && {
+          ...bookingOwnerSelect,
+          court: { select: { name: true } },
+          fixedSchedule: { select: bookingOwnerSelect },
+          fixedOccurrence: { select: { fixedSchedule: { select: bookingOwnerSelect } } },
+        }),
         slots: { select: { time: true } },
       },
     }),
@@ -241,7 +283,12 @@ export async function getCourtReservations(
         bookingId: null,
         status: { in: ['hold', 'booked'] },
       },
-      select: { slotDate: true, time: true, status: true },
+      select: {
+        slotDate: true,
+        time: true,
+        status: true,
+        ...(includeOwners && { bookedBy: true, court: { select: { name: true } } }),
+      },
     }),
     db.fixedScheduleOccurrence.findMany({
       where: {
@@ -251,7 +298,15 @@ export async function getCourtReservations(
         booking: { is: null },
         fixedSchedule: { status: { not: 'cancelled' } },
       },
-      select: { occurrenceDate: true, timeStart: true, timeEnd: true },
+      select: {
+        occurrenceDate: true,
+        timeStart: true,
+        timeEnd: true,
+        ...(includeOwners && {
+          court: { select: { name: true } },
+          fixedSchedule: { select: bookingOwnerSelect },
+        }),
+      },
     }),
   ]);
 
@@ -265,8 +320,14 @@ export async function getCourtReservations(
         fixedOccurrenceId,
         status,
         slots,
+        customerName,
+        user,
+        court,
+        fixedSchedule,
+        fixedOccurrence,
       }): DatedEntry => {
         const fixed = Boolean(fixedScheduleId || fixedOccurrenceId);
+        const schedule = fixedSchedule ?? fixedOccurrence?.fixedSchedule;
         return {
           date: dateToken(bookingDate),
           timeStart,
@@ -285,27 +346,39 @@ export async function getCourtReservations(
               ? 'Đặt sân lẻ đang giữ chỗ'
               : 'Đặt sân lẻ',
           resource: 'court',
+          ...(includeOwners && {
+            courtName: court?.name,
+            owner: scheduleOwner(customerName?.trim() || schedule?.customerName, user ?? schedule?.user),
+          }),
         };
       },
     ),
     ...standaloneSlots.map(
-      ({ slotDate, time, status }): DatedEntry => ({
+      ({ slotDate, time, status, bookedBy, court }): DatedEntry => ({
         date: dateToken(slotDate),
         timeStart: time,
         timeEnd: nextHour(time),
         kind: status === 'hold' ? 'hold' : 'booking',
         label: status === 'hold' ? 'Sân đang giữ chỗ' : 'Sân đã đặt',
         resource: 'court',
+        ...(includeOwners && {
+          courtName: court?.name,
+          owner: scheduleOwner(bookedBy),
+        }),
       }),
     ),
     ...occurrences.map(
-      ({ occurrenceDate, timeStart, timeEnd }): DatedEntry => ({
+      ({ occurrenceDate, timeStart, timeEnd, court, fixedSchedule }): DatedEntry => ({
         date: dateToken(occurrenceDate),
         timeStart,
         timeEnd,
         kind: 'fixed',
         label: 'Lịch cố định',
         resource: 'court',
+        ...(includeOwners && {
+          courtName: court?.name,
+          owner: scheduleOwner(fixedSchedule?.customerName, fixedSchedule?.user),
+        }),
       }),
     ),
   ];
@@ -316,6 +389,7 @@ async function readTrainingSchedule(
   scope: TrainingScope,
   range: TrainingRange,
   dates: ReservationDates,
+  includeOwners: boolean,
 ) {
   const { courtId, coachId, classId, trialLessonId } = scope;
   const classScope: Prisma.TrainingClassWhereInput[] = [];
@@ -329,7 +403,7 @@ async function readTrainingSchedule(
     sessionScope.push({ class: { coachId } });
   }
   const [reservations, classes, sessions, trials] = await Promise.all([
-    courtId === null ? [] : getCourtReservations(db, courtId, dates),
+    courtId === null ? [] : getCourtReservations(db, courtId, dates, undefined, includeOwners),
     db.trainingClass.findMany({
       where: {
         isActive: true,
@@ -339,10 +413,12 @@ async function readTrainingSchedule(
       select: {
         name: true,
         weekdays: true,
+        weekdayHours: true,
         timeStart: true,
         timeEnd: true,
         courtId: true,
         coachId: true,
+        ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
         court: { select: { name: true } },
       },
     }),
@@ -359,7 +435,13 @@ async function readTrainingSchedule(
         timeEnd: true,
         courtId: true,
         court: { select: { name: true } },
-        class: { select: { name: true, coachId: true } },
+        class: {
+          select: {
+            name: true,
+            coachId: true,
+            ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
+          },
+        },
       },
     }),
     db.trainingTrialLesson.findMany({
@@ -379,6 +461,7 @@ async function readTrainingSchedule(
         endsAt: true,
         courtId: true,
         coachId: true,
+        ...(includeOwners && { coachName: true, coach: { select: scheduleAccountSelect } }),
         court: { select: { name: true } },
       },
     }),
@@ -390,18 +473,22 @@ async function readTrainingSchedule(
     entryCourt: number | null,
     entryCoach: string | null,
     courtName?: string,
+    owner?: ScheduleOwner | null,
+    kind: 'training' | 'trial' = 'training',
   ): ScheduleEntry {
     const sameCourt = courtId !== null && courtId === entryCourt;
     return {
       timeStart: time.timeStart,
       timeEnd: time.timeEnd,
-      kind: 'training',
+      kind,
       resource: sameCourt
         ? coachId && coachId === entryCoach
           ? 'both'
           : 'court'
         : 'coach',
-      label: !sameCourt && courtName ? `${name} · ${courtName}` : name,
+      label: name,
+      courtName,
+      ...(includeOwners && { owner: owner ?? null }),
     };
   }
 
@@ -409,22 +496,25 @@ async function readTrainingSchedule(
     Array.from({ length: 7 }, (_, day) => day)
       .filter((day) => meetsOn(cls.weekdays, day))
       .map((weekday) => ({
-        ...lesson(cls.name, cls, cls.courtId, cls.coachId, cls.court?.name),
+        ...lesson(cls.name, trainingHoursOnDay(cls, weekday), cls.courtId, cls.coachId, cls.court?.name,
+          scheduleOwner(undefined, cls.coach)),
         weekday,
       })),
   );
   const dated = [
     ...reservations,
     ...sessions.flatMap((session) => {
+      const weekday = session.sessionDate.getUTCDay();
+      const hours = trainingHoursOnDay(range, weekday);
       // Attendance for the same weekly class represents that occurrence of the recurring slot.
       if (
         'weekdays' in range &&
         classId !== undefined &&
         session.classId === classId &&
         session.courtId === courtId &&
-        range.weekdays.includes(session.sessionDate.getUTCDay()) &&
-        session.timeStart === range.timeStart &&
-        session.timeEnd === range.timeEnd
+        range.weekdays.includes(weekday) &&
+        session.timeStart === hours.timeStart &&
+        session.timeEnd === hours.timeEnd
       )
         return [];
       return [
@@ -435,6 +525,7 @@ async function readTrainingSchedule(
             session.courtId,
             session.class.coachId,
             session.court?.name,
+            scheduleOwner(undefined, session.class.coach),
           ),
           date: dateToken(session.sessionDate),
         },
@@ -444,11 +535,13 @@ async function readTrainingSchedule(
       const trialRange = getTrialScheduleRange(trial.startsAt, trial.endsAt);
       return {
         ...lesson(
-          `Học thử · ${trial.title}`,
+          trial.title,
           trialRange,
           trial.courtId,
           trial.coachId,
           trial.court?.name,
+          scheduleOwner(trial.coachName, trial.coach),
+          'trial',
         ),
         date: dateToken(trialRange.date),
       };
@@ -503,24 +596,25 @@ function findTrainingConflicts(
   }
 
   const firstDay = new Date(now.dateToken);
-  const dated = schedule.dated.filter(
-    (entry) =>
-      (entry.date > now.dateToken ||
+  const dated = schedule.dated.filter((entry) => {
+    const weekday = new Date(entry.date).getUTCDay();
+    const hours = trainingHoursOnDay(range, weekday);
+    return (entry.date > now.dateToken ||
         (entry.date === now.dateToken &&
-          Math.min(minutes(range.timeEnd), minutes(entry.timeEnd)) >
+          Math.min(minutes(hours.timeEnd), minutes(entry.timeEnd)) >
             now.minutes)) &&
-      range.weekdays.includes(new Date(entry.date).getUTCDay()) &&
-      overlaps(entry, range),
-  );
+      range.weekdays.includes(weekday) &&
+      overlaps(entry, hours);
+  });
   const recurring = occurrencesInWeek(
     schedule.recurring.filter(
       (entry) =>
-        range.weekdays.includes(entry.weekday) && overlaps(entry, range),
+        range.weekdays.includes(entry.weekday) && overlaps(entry, trainingHoursOnDay(range, entry.weekday)),
     ),
     firstDay,
   ).map((entry) =>
     entry.date === now.dateToken &&
-    Math.min(minutes(entry.timeEnd), minutes(range.timeEnd)) <= now.minutes
+    Math.min(minutes(entry.timeEnd), minutes(trainingHoursOnDay(range, firstDay.getUTCDay()).timeEnd)) <= now.minutes
       ? {
           ...entry,
           date: dateToken(new Date(firstDay.getTime() + 7 * BUSINESS_DAY_MS)),
@@ -545,7 +639,7 @@ export async function getTrainingSchedulePreview(
         lt: new Date(Math.max(weekEnd.getTime(), range.date.getTime() + BUSINESS_DAY_MS)),
       }
     : { gte: weekStart < today ? weekStart : today };
-  const schedule = await readTrainingSchedule(db, scope, range, dates);
+  const schedule = await readTrainingSchedule(db, scope, range, dates, true);
   const entries = uniqueEntries([
     ...occurrencesInWeek(schedule.recurring, weekStart).filter(
       (entry) => entry.date >= now.dateToken,
@@ -557,7 +651,7 @@ export async function getTrainingSchedulePreview(
   const conflicts = findTrainingConflicts(schedule, range, now);
   return {
     entries,
-    conflicts: conflicts.slice(0, 5),
+    conflicts,
     conflictCount: conflicts.length,
   };
 }
@@ -566,6 +660,7 @@ export async function assertTrainingScheduleAvailable(
   tx: Prisma.TransactionClient,
   scope: TrainingScope,
   range: TrainingRange,
+  includeOwners = false,
 ) {
   const now = getBusinessNowParts();
   const schedule = await readTrainingSchedule(
@@ -573,13 +668,25 @@ export async function assertTrainingScheduleAvailable(
     scope,
     range,
     'date' in range ? range.date : { gte: new Date(now.dateToken) },
+    includeOwners,
   );
   const [conflict] = findTrainingConflicts(schedule, range, now);
   if (!conflict) return;
 
-  const resource = conflict.resource === 'coach' ? 'Huấn luyện viên' : 'Sân';
+  const resource = conflict.resource === 'both' ? `${conflict.courtName || 'Sân'} và huấn luyện viên`
+    : conflict.resource === 'coach' ? 'Huấn luyện viên' : conflict.courtName || 'Sân';
+  const isLesson = conflict.kind === 'training' || conflict.kind === 'trial';
+  const activity = isLesson ? `${conflict.kind === 'trial' ? 'Lịch học thử' : 'Lịch học'} · ${conflict.label}` : conflict.label;
   const [year, month, day] = conflict.date.split('-');
+  const where = conflict.resource === 'coach' && conflict.courtName ? ` tại ${conflict.courtName}` : '';
+  const owner = conflict.owner;
+  const account = owner?.account;
+  const person = `${isLesson ? 'HLV' : 'Người đứng tên'} ${owner?.name ?? 'chưa được ghi nhận'}`;
+  const accountLabel = account
+    ? `Tài khoản ${account.fullName !== owner?.name ? `${account.fullName} ` : ''}@${account.username}`
+    : 'Chưa có tài khoản liên kết';
+  const identity = includeOwners ? `. ${person} · ${accountLabel}` : '';
   throw new ConflictException(
-    `${resource} bị trùng với ${conflict.label} (${conflict.timeStart}–${conflict.timeEnd}, ngày ${day}/${month}/${year})`,
+    `${resource} bị trùng với ${activity}${where} (${conflict.timeStart}–${conflict.timeEnd}, ngày ${day}/${month}/${year})${identity}`,
   );
 }

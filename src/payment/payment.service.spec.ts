@@ -46,6 +46,7 @@ function makePrismaMock() {
   const mock = {
     invoice: {
       findUnique:  jest.fn(),
+      findMany:    jest.fn(),
       update:      jest.fn(),
       updateMany:  jest.fn(),
       findFirst:   jest.fn(),
@@ -69,6 +70,8 @@ function makePrismaMock() {
       updateMany: jest.fn(),
     },
     fixedSchedule:  { update: jest.fn() },
+    tuitionStatement: { update: jest.fn() },
+    attendance: { updateMany: jest.fn() },
     $transaction: jest.fn(),
   }
   // default: $transaction calls the callback with the mock itself
@@ -96,6 +99,9 @@ const mockSepay = {
   verifyIpnSecret:       jest.fn(),
   isPaidIpn:             jest.fn(),
   extractInvoiceNumber:  jest.fn(),
+  extractTransferContent: jest.fn(),
+  getWebhookSecret: jest.fn(),
+  getEnv: jest.fn().mockReturnValue('sandbox'),
   extractPaidAmount:     jest.fn(),
   isQrConfigured:        jest.fn().mockReturnValue(true),
   isCheckoutConfigured:  jest.fn().mockReturnValue(true),
@@ -375,6 +381,52 @@ describe('PaymentService', () => {
   })
 
   describe('handleSepayIpn', () => {
+    it.each([false, true])('matches the exact tuition transfer only when unique (duplicate=%s)', async (duplicate) => {
+      const content = 'Tran Nhat Minh Vin Lon thang 12'
+      const statement = {
+        periodMonth: '2026-12',
+        student: {
+          user: { fullName: 'Trần Nhật Minh' },
+          branch: { code: 'V1', name: 'Vin 1' },
+          trainingMode: 'monthly',
+          audience: 'adult',
+        },
+      }
+      const invoice = makeInvoice({ orderId: null, tuitionStatementId: 'tuition-1', tuitionStatement: statement, payments: [] })
+      const payment = makePayment({ method: 'sepay', invoice })
+      mockSepay.verifyIpnSecret.mockReturnValue(true)
+      mockSepay.isPaidIpn.mockReturnValue(true)
+      mockSepay.getWebhookSecret.mockReturnValue('secret')
+      mockSepay.extractInvoiceNumber.mockReturnValue('')
+      mockSepay.extractTransferContent.mockReturnValue(content)
+      mockSepay.extractPaidAmount.mockReturnValue(200000)
+      prisma.invoice.findMany.mockResolvedValue(duplicate
+        ? [invoice, { ...invoice, id: 'inv-2', status: 'paid' }]
+        : [invoice])
+      prisma.invoice.updateMany.mockResolvedValue({ count: 1 })
+      prisma.payment.findFirst.mockResolvedValue(payment)
+      prisma.payment.findUnique.mockImplementation(async ({ where }) => where.id ? payment : null)
+
+      await service.handleSepayIpn(
+        { id: 1234, content, transactionDate: '2026-12-01 01:15:00' },
+        { Authorization: 'Apikey secret' },
+      )
+      if (duplicate) {
+        expect(prisma.tuitionStatement.update).not.toHaveBeenCalled()
+      } else {
+        expect(prisma.payment.update).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ transactionRef: 'SEPAY-TUITION-1234' }),
+        }))
+        expect(prisma.tuitionStatement.update).toHaveBeenCalledWith({
+          where: { id: 'tuition-1', status: 'issued' },
+          data: {
+            status: 'paid', paidAt: new Date('2026-11-30T18:15:00Z'),
+            paymentMethod: 'sepay', transferContent: content,
+          },
+        })
+      }
+    })
+
     it('should confirm a booking payment from an incoming SePay transfer', async () => {
       const invoice = makeInvoice({ code: 'BK-20260602-1234', bookingId: 'book-001', orderId: null })
       const payment = makePayment({ method: 'sepay', amount: 200000, invoice })

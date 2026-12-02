@@ -13,10 +13,12 @@ export function tuitionTransferContent(student: {
   user: { fullName: string }
   trainingMode: string
   audience: string
+  isGaChien?: boolean
   branch?: { code: string | null; name: string } | null
 }, month: string) {
   const branch = student.branch?.code === 'V1' ? 'Vin' : student.branch?.name
-  const group = student.trainingMode === 'private' ? 'Rieng' : student.audience === 'adult' ? 'Lon' : 'Nhi'
+  const group = student.trainingMode === 'private' ? 'Rieng'
+    : student.isGaChien ? 'Ga Chien' : student.audience === 'adult' ? 'Lon' : 'Nhi'
   const period = `${group} thang ${Number(month.slice(5))}`
   const site = normalizeTransferContent(branch ?? '').slice(0, 30).trimEnd()
   const suffix = [site, period].filter(Boolean).join(' ')

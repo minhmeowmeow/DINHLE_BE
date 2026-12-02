@@ -99,7 +99,7 @@ export class TrialLessonService {
     if (isPublished) {
       const scope = { courtId, coachId, trialLessonId }
       await lockTrainingResources(tx, scope)
-      await assertTrainingScheduleAvailable(tx, scope, range)
+      await assertTrainingScheduleAvailable(tx, scope, range, true)
     }
   }
 

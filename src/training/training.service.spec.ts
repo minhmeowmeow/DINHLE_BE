@@ -78,8 +78,10 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
         updateMany: jest.fn(),
       },
       tuitionStatement: {
+        aggregate: jest.fn(),
         create: jest.fn(),
         findUnique: jest.fn(),
+        findFirst: jest.fn(),
       },
       invoice: {
         findUnique: jest.fn(),
@@ -171,6 +173,88 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
         'admin-uuid',
       ),
     ).rejects.toThrow('Lớp riêng chỉ áp dụng các gói 5, 10, 15 hoặc 20 buổi')
+  })
+
+  it('keeps historical billing totals and receipt details when loading the smaller table view', async () => {
+    const dates = ['2026-11-03', '2026-11-05']
+    prisma.studentProfile.findMany.mockResolvedValue([{
+      userId: 'student-1', studentCode: 'V1-NHI-0001', trainingMode: 'monthly', audience: 'kid',
+      user: { fullName: 'Học viên thử' }, branch: { code: 'V1', name: 'Vin 1' },
+      startDate: '2026-11-01', lockedPricePerSession: 120000, reservedCredits: 1,
+      enrollments: [{ classId: 5, isActive: true, registeredWeekdays: [2, 4], class: { name: 'Lớp Nhí', weekdays: [2, 4] } }],
+      attendances: [{ status: 'present', isExtra: false, isMakeup: false }],
+      statements: [{
+        id: 'statement-1', status: 'paid', periodMonth: '2026-11', totalAmount: 240000,
+        scheduledSessions: 2, scheduledDates: dates, reservedDeductedCount: 0,
+        receipt: { statementId: 'statement-1' }, invoice: { id: 'invoice-1', totalSnapshot: 240000 },
+      }],
+    }])
+    jest.spyOn(service as any, 'currentMonthString').mockReturnValue('2026-12')
+
+    const full = await service.previewMonthlyBilling('2026-11')
+    const table = await service.previewMonthlyBilling('2026-11', true)
+
+    expect(prisma.tuitionStatement.findFirst).not.toHaveBeenCalled()
+    expect(table.summary).toEqual(full.summary)
+    expect(table.summary).toMatchObject({ paidAmount: 240000, totalScheduledSessions: 2, totalAttendedSessions: 1 })
+    expect(full.items[0]).toHaveProperty('scheduledDates', dates)
+    expect(table.items[0]).not.toHaveProperty('scheduledDates')
+    expect(table.items[0].statement).toMatchObject({ id: 'statement-1', hasReceipt: true, invoice: { id: 'invoice-1' } })
+    expect(table.items[0].scheduleBreakdown).toEqual([{ classId: 5, className: 'Lớp Nhí', registeredWeekdays: [2, 4] }])
+    expect(JSON.stringify(table).length).toBeLessThan(JSON.stringify(full).length)
+  })
+
+  it('blocks the December rollover until November balances are paid', async () => {
+    prisma.tuitionStatement.aggregate.mockResolvedValue({
+      _count: { _all: 2 },
+      _sum: { totalAmount: '360000' },
+    })
+
+    await expect(service.getDecemberBillingRolloverStatus()).resolves.toEqual({
+      unpaidCount: 2, unpaidAmount: 360000,
+    })
+    expect(prisma.tuitionStatement.aggregate).toHaveBeenCalledWith({
+      where: {
+        periodMonth: '2026-11',
+        totalAmount: { gt: 0 },
+        status: { notIn: ['paid', 'cancelled'] },
+      },
+      _count: { _all: true },
+      _sum: { totalAmount: true },
+    })
+    await expect(service.confirmDecemberBillingRollover()).rejects.toMatchObject({ status: 409 })
+
+    prisma.tuitionStatement.aggregate.mockResolvedValue({
+      _count: { _all: 0 },
+      _sum: { totalAmount: null },
+    })
+    await expect(service.confirmDecemberBillingRollover()).resolves.toEqual({ month: '2026-12' })
+  })
+
+  it('generates distinct statements across class prefixes and returns a count without rereading the new invoices', async () => {
+    prisma.studentProfile.findMany.mockResolvedValue(['V1-NHI-0001', 'V1-GACHIEN-0001'].map((studentCode, index) => ({
+      userId: `student-${index}`, studentCode, trainingMode: 'monthly', audience: 'kid',
+      user: { fullName: 'Học viên thử' }, startDate: '2026-12-01', lockedPricePerSession: 120000,
+      reservedCredits: 1, attendances: [], statements: [],
+      enrollments: [{ classId: index + 1, isActive: true, registeredWeekdays: [2, 4], class: { weekdays: [2, 4] } }],
+    })))
+    prisma.tuitionStatement.create.mockImplementation(async ({ data }) => ({ id: data.code, ...data }))
+    prisma.invoice.create.mockImplementation(async ({ data }) => ({ id: data.code, ...data }))
+
+    const result = await service.generateStatements({ month: '2026-12' }, false)
+
+    expect(result).toEqual({ month: '2026-12', generatedCount: 2, statements: [] })
+    expect(prisma.studentProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: 'active', statements: { none: { periodMonth: '2026-12', status: { not: 'cancelled' } } } },
+    }))
+    expect(prisma.studentProfile.update).toHaveBeenCalledWith({
+      where: { userId: 'student-0', reservedCredits: { gte: 1 } }, data: { reservedCredits: { decrement: 1 } },
+    })
+    expect(prisma.tuitionStatement.create.mock.calls.map(([input]: any) => input.data.code)).toEqual([
+      'BKHP-202612-V1-NHI-0001', 'BKHP-202612-V1-GACHIEN-0001',
+    ])
+    expect(prisma.invoice.create).toHaveBeenCalledTimes(2)
+    expect(prisma.tuitionStatement.findUnique).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -499,6 +583,35 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
     expect(adminView[0].pricePerSession).toBe(150000)
     expect(adminView[0].extraSessionFee).toBe(150000)
     expect(adminView[0].students[0].lockedPricePerSession).toBe(150000)
+  })
+
+  it.each([['kid', false], ['gachien', true]])('filters %s students and classes by their own track', async (category, isGaChien) => {
+    prisma.trainingClass.findMany.mockResolvedValue([])
+    prisma.studentProfile.findMany.mockResolvedValue([])
+    const admin = { id: 'admin-1', role: 'admin' }
+
+    await service.listClasses({ category }, admin)
+    await service.listStudents({ trainingMode: 'monthly', audience: 'kid', isGaChien }, admin)
+
+    expect(prisma.trainingClass.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ classType: 'monthly', audience: 'kid', isGaChien }),
+    }))
+    expect(prisma.studentProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ trainingMode: 'monthly', audience: 'kid', isGaChien }),
+    }))
+  })
+
+  it('rejects assigning a Nhí student to the Gà Chiến class', async () => {
+    const profile = {
+      userId: 'student-1', branchId: 1, trainingMode: 'monthly', groupType: null,
+      audience: 'kid', isGaChien: false, studentCode: 'V1-NHI-0001', user: { fullName: 'Học viên thử' },
+    }
+    prisma.trainingClass.findUnique.mockResolvedValue({
+      id: 1, branchId: 1, classType: 'monthly', groupType: null, audience: 'kid', isGaChien: true,
+      enrollments: [], weekdays: [0, 6], capacity: 20,
+    })
+    prisma.studentProfile.findMany.mockResolvedValue([profile])
+    await expect(service.enrollStudents(1, { studentIds: [profile.userId] })).rejects.toThrow('loại lớp')
   })
 
   it('deletes classes, coaches (with transfer or cascade), and students safely', async () => {

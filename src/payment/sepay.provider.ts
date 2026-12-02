@@ -42,7 +42,7 @@ export class SepayProvider {
   private readonly bankCode: string
   private readonly accountNumber: string
   private readonly qrTemplate: string
-  private readonly invoiceCodePattern = /\b(?:(?:MB|BK|FS|OD|SO|HP)-\d{8}-\d{4}|INV-(?:\d{8}-[A-Z0-9]{4,}|\d{6}-V1-(?:NHI|LON|RIENG)-\d{4,}))\b/i
+  private readonly invoiceCodePattern = /\b(?:(?:MB|BK|FS|OD|SO|HP)-\d{8}-\d{4}|INV-(?:\d{8}-[A-Z0-9]{4,}|\d{6}-V1-(?:NHI|GACHIEN|LON|RIENG)-\d{4,}))\b/i
 
   constructor(private config: ConfigService) {
     const env = String(config.get<string>('SEPAY_ENV', 'sandbox') || 'sandbox').toLowerCase()
