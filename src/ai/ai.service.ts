@@ -253,7 +253,10 @@ ${productLines || '- Chưa có dữ liệu sản phẩm'}
       { role: 'user', content: message },
     ];
 
-    const response = await fetch('https://api.openai.com/v1/responses', {
+    const baseUrl = (
+      this.config.get<string>('OPENAI_BASE_URL') || 'https://api.openai.com/v1'
+    ).replace(/\/+$/, '');
+    const response = await fetch(`${baseUrl}/responses`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
