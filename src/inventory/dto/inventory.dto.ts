@@ -43,6 +43,21 @@ export class ImportStockDto {
   note?: string
 }
 
+export class ExportStockItemDto {
+  @IsString()
+  @IsNotEmpty({ message: 'sku không được để trống' })
+  sku: string
+
+  @Type(() => Number)
+  @IsInt({ message: 'qty phải là số nguyên' })
+  @Min(1, { message: 'qty phải >= 1' })
+  qty: number
+
+  @IsString()
+  @IsOptional()
+  note?: string
+}
+
 export class ExportStockDto {
   /** ID kho xuất hàng — FE gửi camelCase */
   @Type(() => Number)
@@ -50,16 +65,31 @@ export class ExportStockDto {
   @Min(1)
   warehouseId: number
 
-  /** Mã SKU sản phẩm */
+  /** Mã SKU sản phẩm (dùng cho xuất lẻ 1 dòng) */
   @IsString()
-  @IsNotEmpty({ message: 'sku không được để trống' })
-  sku: string
+  @IsOptional()
+  sku?: string
 
-  /** Số lượng xuất — FE gửi qty */
+  /** Số lượng xuất (dùng cho xuất lẻ 1 dòng) */
   @Type(() => Number)
   @IsInt({ message: 'qty phải là số nguyên' })
   @Min(1, { message: 'qty phải >= 1' })
-  qty: number
+  @IsOptional()
+  qty?: number
+
+  /** Danh sách nhiều sản phẩm trong cùng 1 phiếu xuất */
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ExportStockItemDto)
+  @IsOptional()
+  items?: ExportStockItemDto[]
+
+  /** ID cơ sở nhận hàng (nếu xuất đi các cơ sở; nếu là cơ sở có kho như Vin 3 sẽ tự tạo phiếu nhập kho) */
+  @Type(() => Number)
+  @IsInt({ message: 'destinationBranchId phải là số nguyên' })
+  @Min(1)
+  @IsOptional()
+  destinationBranchId?: number
 
   /** Ghi chú (tuỳ chọn) */
   @IsString()

@@ -304,42 +304,169 @@ export class InventoryService {
   }
 
   // ─── POST /inventory/export ────────────────────────────────
-  // FE gửi: { sku, warehouseId, qty, note? }
+  // Hỗ trợ cả xuất 1 dòng ({ sku, qty }) lẫn xuất nhiều dòng ({ items, destinationBranchId })
+  // Luôn trừ vào tồn kho của kho xuất; nếu xuất đến cơ sở có kho (VD: Vin 3) sẽ tự tạo Phiếu nhập kho cho kho đó.
   async exportStock(dto: ExportStockDto, user: any) {
-    const item = await this.prisma.inventory.findUnique({
-      where: { sku_warehouseId: { sku: dto.sku, warehouseId: dto.warehouseId } },
-    })
-    if (!item) {
-      throw new BadRequestException(`SKU "${dto.sku}" không tồn tại trong kho ID ${dto.warehouseId}`)
-    }
-    if (item.available < dto.qty) {
-      throw new BadRequestException(`Không đủ hàng: còn ${item.available}, cần ${dto.qty}`)
+    const rawItems =
+      dto.items && dto.items.length > 0
+        ? dto.items
+        : dto.sku && dto.qty
+          ? [{ sku: dto.sku, qty: dto.qty, note: dto.note }]
+          : []
+
+    if (rawItems.length === 0) {
+      throw new BadRequestException('Vui lòng chọn ít nhất 1 sản phẩm để xuất kho')
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.inventory.update({
-        where: { sku_warehouseId: { sku: dto.sku, warehouseId: dto.warehouseId } },
-        data: {
-          onHand:    { decrement: dto.qty },
-          available: { decrement: dto.qty },
-        },
+    const sourceWarehouse = await this.prisma.warehouse.findUnique({
+      where: { id: dto.warehouseId },
+      select: { id: true, name: true, branchId: true },
+    })
+    if (!sourceWarehouse) {
+      throw new NotFoundException(`Kho ID ${dto.warehouseId} không tồn tại`)
+    }
+
+    const destBranch = dto.destinationBranchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: dto.destinationBranchId },
+          select: { id: true, code: true, name: true },
+        })
+      : null
+    if (dto.destinationBranchId && !destBranch) {
+      throw new BadRequestException('Cơ sở nhận không tồn tại')
+    }
+
+    // Nếu cơ sở nhận có kho hàng riêng (VD: V3 -> Kho con Vin 3) và khác kho xuất -> tự động tạo phiếu nhập kho
+    const destWarehouse =
+      destBranch
+        ? await this.prisma.warehouse.findFirst({
+            where: { branchId: destBranch.id, isActive: true, id: { not: sourceWarehouse.id } },
+            select: { id: true, name: true, branchId: true },
+          })
+        : null
+
+    // Gộp các dòng trùng SKU
+    const mergedMap = new Map<string, { sku: string; qty: number; note?: string }>()
+    for (const row of rawItems) {
+      const existing = mergedMap.get(row.sku)
+      if (existing) {
+        existing.qty += row.qty
+      } else {
+        mergedMap.set(row.sku, { sku: row.sku, qty: row.qty, note: row.note })
+      }
+    }
+    const exportItems = Array.from(mergedMap.values())
+
+    // Kiểm tra đủ tồn kho cho toàn bộ sản phẩm trước khi trừ
+    const inventoryRecords: Array<{
+      sku: string
+      name: string
+      qty: number
+      unitCost: any
+      note?: string
+    }> = []
+
+    for (const row of exportItems) {
+      const inv = await this.prisma.inventory.findUnique({
+        where: { sku_warehouseId: { sku: row.sku, warehouseId: dto.warehouseId } },
       })
-      await tx.inventoryTransaction.create({
-        data: {
-          type:        'export',
-          date:        new Date(),
-          sku:         dto.sku,
-          warehouseId: dto.warehouseId,
-          qty:         dto.qty,
-          cost:        item.unitCost,
-          note:        dto.note ?? null,
-          operatorId:  user.id ?? null,
-        },
+      if (!inv) {
+        throw new BadRequestException(`SKU "${row.sku}" không tồn tại trong ${sourceWarehouse.name}`)
+      }
+      if (inv.available < row.qty) {
+        throw new BadRequestException(
+          `Không đủ hàng "${inv.name}" (${row.sku}): còn ${inv.available}, cần ${row.qty}`,
+        )
+      }
+      inventoryRecords.push({
+        sku: row.sku,
+        name: inv.name,
+        qty: row.qty,
+        unitCost: inv.unitCost,
+        note: row.note,
       })
-      await this.prisma.syncProductInStock(tx, dto.sku)
+    }
+
+    const destAssigneeId = destWarehouse
+      ? await this.resolveSlipAssignee(destWarehouse.id, undefined, user.id)
+      : null
+
+    const branchPrefix = destBranch
+      ? `Xuất đi cơ sở ${destBranch.code || ''} (${destBranch.name})`.replace(/\s+/g, ' ').trim()
+      : ''
+
+    const createdImportSlip = await this.prisma.$transaction(async (tx) => {
+      for (const rec of inventoryRecords) {
+        await tx.inventory.update({
+          where: { sku_warehouseId: { sku: rec.sku, warehouseId: dto.warehouseId } },
+          data: {
+            onHand:    { decrement: rec.qty },
+            available: { decrement: rec.qty },
+          },
+        })
+        const txnNote = [branchPrefix, rec.note || dto.note].filter(Boolean).join(' — ') || null
+        await tx.inventoryTransaction.create({
+          data: {
+            type:        'export',
+            date:        new Date(),
+            sku:         rec.sku,
+            warehouseId: dto.warehouseId,
+            qty:         rec.qty,
+            cost:        rec.unitCost,
+            note:        txnNote,
+            operatorId:  user.id ?? null,
+          },
+        })
+        await this.prisma.syncProductInStock(tx, rec.sku)
+      }
+
+      // Tự động tạo Phiếu nhập kho cho kho đích (VD: Kho con Vin 3)
+      if (destWarehouse && destAssigneeId) {
+        const slipNote = [
+          `Phiếu nhập kho tự động từ phiếu xuất ${sourceWarehouse.name} → ${destWarehouse.name}`,
+          dto.note ? `(${dto.note})` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+
+        return tx.adminWarehouseSlip.create({
+          data: {
+            type: 'import',
+            warehouseId: destWarehouse.id,
+            note: slipNote,
+            status: 'pending',
+            createdBy: user.id,
+            assignedTo: destAssigneeId,
+            items: {
+              create: inventoryRecords.map((rec) => ({
+                sku: rec.sku,
+                name: rec.name,
+                qty: rec.qty,
+                unitCost: rec.unitCost,
+              })),
+            },
+          },
+          include: {
+            warehouse: { select: { id: true, name: true } },
+            creator: { select: { fullName: true } },
+            assignee: { select: { fullName: true } },
+            items: true,
+          },
+        })
+      }
+
+      return null
     })
 
-    return { success: true, message: 'Xuất kho thành công' }
+    return {
+      success: true,
+      message: createdImportSlip
+        ? `Xuất kho từ ${sourceWarehouse.name} thành công và đã tự động tạo Phiếu nhập kho cho ${destWarehouse!.name}`
+        : destBranch
+          ? `Xuất kho từ ${sourceWarehouse.name} đi cơ sở ${destBranch.code || destBranch.name} thành công`
+          : 'Xuất kho thành công',
+      autoImportSlip: createdImportSlip ? this.mapAdminSlip(createdImportSlip) : null,
+    }
   }
   private async resolveSlipAssignee(warehouseId: number, requestedUserId?: string, fallbackUserId?: string) {
     if (requestedUserId) {
