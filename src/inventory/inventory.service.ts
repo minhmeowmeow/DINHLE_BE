@@ -33,14 +33,16 @@ export class InventoryService {
   }
 
   // ─── GET /inventory ────────────────────────────────────────
+  // Nhân viên cơ sở (Vin 1 / Vin 3) chỉ xem số lượng tồn kho của đúng kho mình;
+  // Admin và Nhân viên quản lý xem được cả 2 kho.
   async getAll(user: any, filters?: {
     warehouseId?: number; category?: string; search?: string; lowStock?: boolean
   }) {
     const where: any = {}
 
-    // Filter theo warehouseId nếu có query param
-    // (Bỏ filter role-based, cho nhân viên xem được tất cả kho — FE tự chọn kho mặc định)
-    if (filters?.warehouseId) {
+    if (user.role === 'employee' && user.warehouseId) {
+      where.warehouseId = user.warehouseId
+    } else if (filters?.warehouseId) {
       where.warehouseId = filters.warehouseId
     }
 
@@ -76,9 +78,18 @@ export class InventoryService {
   }
 
   // ─── GET /inventory/low-stock ──────────────────────────────
-  // Nhân viên cơ sở (Vin 1 / Vin 3) được xem tổng kho (tất cả kho active)
-  async getLowStock(_user: any) {
-    const rows = await this.prisma.$queryRaw<any[]>`
+  async getLowStock(user: any) {
+    const isBranchStaff = user.role === 'employee' && Boolean(user.warehouseId)
+    const rows = isBranchStaff
+      ? await this.prisma.$queryRaw<any[]>`
+          SELECT i.*, w.name AS warehouse_name
+          FROM inventory i
+          JOIN warehouses w ON w.id = i.warehouse_id
+          WHERE i.available <= i.reorder_point
+            AND w.is_active = true
+            AND i.warehouse_id = ${user.warehouseId}
+          ORDER BY i.available ASC`
+      : await this.prisma.$queryRaw<any[]>`
           SELECT i.*, w.name AS warehouse_name
           FROM inventory i
           JOIN warehouses w ON w.id = i.warehouse_id
@@ -90,9 +101,12 @@ export class InventoryService {
   }
 
   // ─── GET /inventory/transactions ──────────────────────────
-  async getTransactions(_user: any) {
+  async getTransactions(user: any) {
+    const isBranchStaff = user.role === 'employee' && Boolean(user.warehouseId)
     const txns = await this.prisma.inventoryTransaction.findMany({
-      where: { warehouse: { isActive: true } },
+      where: isBranchStaff
+        ? { warehouseId: user.warehouseId, warehouse: { isActive: true } }
+        : { warehouse: { isActive: true } },
       include: { warehouse: { select: { name: true } } },
       orderBy: { date: 'desc' },
       take: 200,
@@ -113,7 +127,9 @@ export class InventoryService {
 
     if (filters?.status && filters.status !== 'all') where.status = filters.status
     if (filters?.type && filters.type !== 'all') where.type = filters.type
-    if (filters?.warehouseId) {
+    if (user.role === 'employee' && user.warehouseId) {
+      where.warehouseId = user.warehouseId
+    } else if (filters?.warehouseId) {
       where.warehouseId = filters.warehouseId
     }
 
