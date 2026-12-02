@@ -1265,6 +1265,7 @@ model StudentProfile {
   packageStartedAt      DateTime              @default(now()) @map("package_started_at")
   startDate             DateTime              @default(now()) @map("start_date") @db.Date
   reservedCredits       Int                   @default(0) @map("reserved_credits")
+  tuitionCredit         Decimal               @default(0) @map("tuition_credit") @db.Decimal(12, 0)
   guardianName          String?               @map("guardian_name") @db.VarChar(100)
   guardianPhone         String?               @map("guardian_phone") @db.VarChar(15)
   note                  String?
@@ -1467,6 +1468,7 @@ model ClassSession {
   classId            Int                @map("class_id")
   courtId            Int?               @map("court_id")
   sessionDate        DateTime           @map("session_date") @db.Date
+  originalSessionDate DateTime?         @map("original_session_date") @db.Date
   timeStart          String             @map("time_start") @db.VarChar(5)
   timeEnd            String             @map("time_end") @db.VarChar(5)
   status             ClassSessionStatus @default(scheduled)
@@ -1562,6 +1564,8 @@ model TuitionStatement {
   extraSessionsCount    Int            @default(0) @map("extra_sessions_count")
   extraSessionsAmount   Decimal        @default(0) @map("extra_sessions_amount") @db.Decimal(12, 0)
   reservedDeductedCount Int            @default(0) @map("reserved_deducted_count")
+  tuitionCreditApplied  Decimal        @default(0) @map("tuition_credit_applied") @db.Decimal(12, 0)
+  cancelledSessionsAfterPayment Int    @default(0) @map("cancelled_sessions_after_payment")
   baseTuitionAmount     Decimal        @default(0) @map("base_tuition_amount") @db.Decimal(12, 0)
   unitPriceSnapshot     Decimal        @map("unit_price_snapshot") @db.Decimal(12, 0)
   totalAmount           Decimal        @map("total_amount") @db.Decimal(12, 0)

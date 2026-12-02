@@ -39,6 +39,7 @@ import {
   TrainingSchedulePreviewDto,
   UpdateCoachDto,
   UpdateClassSessionScheduleDto,
+  CancelClassSessionDto,
   UpdateEnrollmentDto,
   UpdatePackageDto,
   UpdateStudentDto,
@@ -300,8 +301,20 @@ export class TrainingController {
   updateClassSessionSchedule(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateClassSessionScheduleDto,
+    @CurrentUser() user: any,
   ) {
-    return this.trainingService.updateClassSessionSchedule(id, dto)
+    return this.trainingService.updateClassSessionSchedule(id, dto, user.id)
+  }
+
+  @Post('classes/:id/sessions/cancel')
+  @HttpCode(200)
+  @Roles('admin')
+  cancelClassSession(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CancelClassSessionDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.trainingService.cancelClassSession(id, dto.date, user.id)
   }
 
   @Get('classes/:id/sessions')

@@ -531,6 +531,11 @@ export class TrainingSchedulePreviewDto {
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   date?: string
 
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  originalDate?: string
+
   @IsArray()
   @IsInt({ each: true })
   @Min(0, { each: true })
@@ -684,10 +689,17 @@ export class UpdateEnrollmentDto {
   startDate?: string
 }
 
-export class UpdateClassSessionScheduleDto {
+export class CancelClassSessionDto {
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   date: string
+}
+
+export class UpdateClassSessionScheduleDto extends CancelClassSessionDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  newDate?: string
 
   @Type(() => Number)
   @IsInt()

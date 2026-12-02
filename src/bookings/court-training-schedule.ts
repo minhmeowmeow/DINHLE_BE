@@ -167,7 +167,7 @@ export async function getCourtTrainingRanges(
             timeStart: true,
             timeEnd: true,
             sessions: {
-              where: { sessionDate: date, overridesRecurring: true, status: { not: 'cancelled' } },
+              where: { overridesRecurring: true, OR: [{ sessionDate: date }, { originalSessionDate: date }] },
               select: { id: true },
               take: 1,
             },
@@ -440,8 +440,10 @@ async function readTrainingSchedule(
   const { classId, trialLessonId } = scope;
   const targetCourtIds = resolveScopeCourtIds(scope);
   const targetCoachIds = resolveScopeCoachIds(scope);
-  const ownOverrides = classId !== undefined && 'weekdays' in range;
-  const overrideFilter = { overridesRecurring: true, status: { not: 'cancelled' as const }, sessionDate: dates };
+  const ownOverrides = classId !== undefined && 'weekdays' in range && !scope.excludeClassSessions;
+  const overrideFilter = {
+    overridesRecurring: true, OR: [{ sessionDate: dates }, { originalSessionDate: dates }],
+  };
   const classScope: Prisma.TrainingClassWhereInput[] = [];
   const sessionScope: Prisma.ClassSessionWhereInput[] = [];
   if (targetCourtIds.length > 0) {
@@ -484,7 +486,7 @@ async function readTrainingSchedule(
             timeEnd: true,
             courtId: true,
             coachId: true,
-            sessions: { where: overrideFilter, select: { sessionDate: true } },
+            sessions: { where: overrideFilter, select: { sessionDate: true, originalSessionDate: true } },
             ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
             court: { select: { name: true } },
             classCourts: { select: { courtId: true, court: { select: { name: true } } } },
@@ -500,8 +502,14 @@ async function readTrainingSchedule(
       ? []
       : db.classSession.findMany({
           where: {
-            sessionDate: dates,
-            status: { not: 'cancelled' },
+            ...(ownOverrides
+              ? {
+                  AND: [
+                    { OR: [{ sessionDate: dates }, { classId, overridesRecurring: true, originalSessionDate: dates }] },
+                    { OR: [{ status: { not: 'cancelled' as const } }, { classId, overridesRecurring: true }] },
+                  ],
+                }
+              : { sessionDate: dates, status: { not: 'cancelled' as const } }),
             ...(scope.excludeClassSessions && classId !== undefined && { classId: { not: classId } }),
             ...(scope.excludeSessionId && { id: { not: scope.excludeSessionId } }),
             OR: sessionScope,
@@ -509,6 +517,8 @@ async function readTrainingSchedule(
           select: {
             classId: true,
             sessionDate: true,
+            originalSessionDate: true,
+            status: true,
             timeStart: true,
             timeEnd: true,
             courtId: true,
@@ -591,7 +601,9 @@ async function readTrainingSchedule(
     );
     const matchedCourt = (cls.classCourts ?? []).find((cc) => targetCourtIds.includes(cc.courtId));
     const courtName = matchedCourt?.court?.name ?? cls.court?.name;
-    const excludedDates = new Set((cls.sessions ?? []).map(({ sessionDate }) => dateToken(sessionDate)));
+    const excludedDates = new Set((cls.sessions ?? []).flatMap(({ sessionDate, originalSessionDate }) =>
+      originalSessionDate ? [dateToken(sessionDate), dateToken(originalSessionDate)] : [dateToken(sessionDate)],
+    ));
     return Array.from({ length: 7 }, (_, day) => day)
       .filter((day) => meetsOn(cls.weekdays, day))
       .map((weekday) => ({
@@ -610,11 +622,14 @@ async function readTrainingSchedule(
   const overrides = ownOverrides
     ? sessions.filter((session) => session.overridesRecurring && session.classId === classId)
     : [];
-  const overrideDates = new Set(overrides.map((session) => dateToken(session.sessionDate)));
+  const overrideDates = new Set(overrides.flatMap(({ sessionDate, originalSessionDate }) =>
+    originalSessionDate ? [dateToken(sessionDate), dateToken(originalSessionDate)] : [dateToken(sessionDate)],
+  ));
   const dated = [
     ...reservations,
     ...sessions.flatMap((session) => {
-      if (ownOverrides && session.overridesRecurring && session.classId === classId) return [];
+      if (session.status === 'cancelled' ||
+        (ownOverrides && session.overridesRecurring && session.classId === classId)) return [];
       const weekday = session.sessionDate.getUTCDay();
       const hours = trainingHoursOnDay(range, weekday);
       // Attendance for the same weekly class represents that occurrence of the recurring slot.
@@ -769,9 +784,18 @@ export async function getTrainingSchedulePreview(
     conflicts,
     conflictCount: conflicts.length,
     sessionOverrides: schedule.overrides
-      .map(({ sessionDate, timeStart, timeEnd, courtId, court }) => ({
-        date: dateToken(sessionDate), timeStart, timeEnd, courtId, courtName: court?.name,
-      }))
+      .flatMap(({ sessionDate, originalSessionDate, status, timeStart, timeEnd, courtId, court }) => {
+        const date = dateToken(sessionDate);
+        const actual = {
+          date, timeStart, timeEnd, courtId, courtName: court?.name,
+          status: status === 'cancelled' ? 'cancelled' : 'scheduled',
+        };
+        if (!originalSessionDate) return [actual];
+        return [actual, {
+          ...actual, date: dateToken(originalSessionDate),
+          status: status === 'cancelled' ? 'cancelled' : 'moved', movedTo: date,
+        }];
+      })
       .filter(({ date }) => date >= dateToken(weekStart) && date < dateToken(weekEnd)),
   };
 }
