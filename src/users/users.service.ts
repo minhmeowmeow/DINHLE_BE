@@ -1,12 +1,15 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common'
+import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
-import { CreateUserDto, UpdateUserDto, ResetPasswordDto } from './dto/user.dto'
+import { CreateUserDto, UpdateUserDto, ResetPasswordDto, UpdatePermissionsDto } from './dto/user.dto'
+import { resolveStaffPermissions, sanitizePermissionsInput } from '../auth/staff-permissions'
 import * as bcrypt from 'bcrypt'
 
 const USER_SELECT = {
   id: true, username: true, fullName: true, email: true, phone: true,
   address: true, gender: true, dateOfBirth: true, role: true,
-  warehouseId: true, branchId: true, createdAt: true, updatedAt: true,
+  warehouseId: true, branchId: true, permissions: true,
+  warehouse: { select: { id: true, name: true, isHub: true } },
+  createdAt: true, updatedAt: true,
 } as const
 
 @Injectable()
@@ -27,7 +30,9 @@ export class UsersService {
       date_of_birth: u.dateOfBirth ? new Date(u.dateOfBirth).toISOString().split('T')[0] : null,
       role:          u.role,
       warehouse_id:  u.warehouseId ?? null,
+      warehouse_name: u.warehouse?.name ?? null,
       branch_id:     u.branchId ?? null,
+      permissions:   u.role === 'employee' ? resolveStaffPermissions(u) : null,
       created_at:    u.createdAt,
       updated_at:    u.updatedAt ?? u.createdAt,
     }
@@ -73,11 +78,15 @@ export class UsersService {
   }
 
   // ── POST /users ─────────────────────────────────────────────
-  async create(dto: CreateUserDto) {
+  async create(dto: CreateUserDto, actor?: any) {
     if (dto.role === 'student') {
       throw new BadRequestException('Tạo tài khoản học viên tại mục Đào tạo → Học viên')
     }
-    await this.validateAssignment(dto.role, dto.branch_id, dto.warehouse_id)
+    if (dto.role === 'admin' && actor && actor.role !== 'admin') {
+      throw new ForbiddenException('Chỉ Admin mới có quyền tạo tài khoản Admin')
+    }
+    const isManager = dto.role === 'employee' && dto.permissions?.staffType === 'manager'
+    await this.validateAssignment(dto.role, dto.branch_id, dto.warehouse_id, isManager)
     const existing = await this.prisma.user.findFirst({
       where: { OR: [{ username: dto.username }, { email: dto.email }, { phone: dto.phone }] },
     })
@@ -88,6 +97,10 @@ export class UsersService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 10)
+    const permissions =
+      dto.role === 'employee' && actor?.role === 'admin' && dto.permissions
+        ? (sanitizePermissionsInput(dto.permissions) as any)
+        : undefined
     const user = await this.prisma.user.create({
       data: {
         username:    dto.username,
@@ -101,6 +114,7 @@ export class UsersService {
         role:        dto.role as any ?? 'user',
         warehouseId: dto.warehouse_id ?? null,
         branchId: dto.branch_id ?? null,
+        ...(permissions && { permissions }),
       },
       select: USER_SELECT,
     })
@@ -109,17 +123,32 @@ export class UsersService {
   }
 
   // ── PUT /users/:id ──────────────────────────────────────────
-  async update(id: string, dto: UpdateUserDto) {
+  async update(id: string, dto: UpdateUserDto, actor?: any) {
     const current = await this.findOne(id)
+    if (actor && actor.role !== 'admin') {
+      if (current.role === 'admin' || dto.role === 'admin') {
+        throw new ForbiddenException('Chỉ Admin mới có quyền chỉnh sửa tài khoản Admin')
+      }
+      if (dto.permissions !== undefined) {
+        throw new ForbiddenException('Chỉ Admin mới có quyền bật/tắt quyền của nhân viên')
+      }
+    }
     const role = dto.role ?? current.role
     if (role === 'student' && current.role !== 'student') {
       throw new BadRequestException('Tạo tài khoản học viên tại mục Đào tạo → Học viên')
     }
+    const nextPerms =
+      role === 'employee'
+        ? (dto.permissions !== undefined && dto.permissions !== null
+            ? sanitizePermissionsInput(dto.permissions, current.permissions?.staffType ?? 'branch_staff')
+            : current.permissions)
+        : null
+    const isManager = role === 'employee' && nextPerms?.staffType === 'manager'
     const branchId = role === 'employee'
       ? (dto.branch_id === undefined ? current.branch_id : dto.branch_id)
       : null
     if (dto.role !== undefined || dto.branch_id !== undefined || dto.warehouse_id !== undefined) {
-      await this.validateAssignment(role, branchId, dto.warehouse_id === undefined ? current.warehouse_id : dto.warehouse_id)
+      await this.validateAssignment(role, branchId, dto.warehouse_id === undefined ? current.warehouse_id : dto.warehouse_id, isManager)
     }
     const user = await this.prisma.user.update({
       where: { id },
@@ -134,6 +163,9 @@ export class UsersService {
           dateOfBirth: dto.date_of_birth ? new Date(dto.date_of_birth) : null,
         }),
         ...(dto.warehouse_id !== undefined && { warehouseId: dto.warehouse_id ?? null }),
+        ...(actor?.role === 'admin' && dto.permissions !== undefined && {
+          permissions: role === 'employee' && nextPerms ? (nextPerms as any) : null,
+        }),
         branchId,
       },
       select: USER_SELECT,
@@ -141,11 +173,35 @@ export class UsersService {
     return this.mapUser(user)
   }
 
-  private async validateAssignment(role?: string, branchId?: number | null, warehouseId?: number | null) {
+  // ── PUT /users/:id/permissions (Admin only) ─────────────────
+  async updatePermissions(id: string, dto: UpdatePermissionsDto) {
+    const current = await this.findOne(id)
+    if (current.role !== 'employee') {
+      throw new BadRequestException('Chỉ áp dụng bật/tắt quyền cho tài khoản nhân viên')
+    }
+    const nextPerms = sanitizePermissionsInput(
+      dto.permissions ?? {},
+      current.permissions?.staffType ?? 'branch_staff',
+    )
+    const user = await this.prisma.user.update({
+      where: { id },
+      data: { permissions: nextPerms as any },
+      select: USER_SELECT,
+    })
+    return this.mapUser(user)
+  }
+
+  private async validateAssignment(
+    role?: string,
+    branchId?: number | null,
+    warehouseId?: number | null,
+    isManager = false,
+  ) {
     if (role !== 'employee') {
       if (branchId) throw new BadRequestException('Chỉ tài khoản nhân viên được gán cơ sở')
       return
     }
+    if (isManager && !branchId && !warehouseId) return
 
     const [branch, warehouse] = await Promise.all([
       branchId ? this.prisma.branch.findFirst({ where: { id: branchId, isActive: true } }) : null,
@@ -153,17 +209,20 @@ export class UsersService {
     ])
     if (branchId && !branch) throw new BadRequestException('Cơ sở không tồn tại hoặc đã ngừng hoạt động')
     if (warehouseId && !warehouse) throw new BadRequestException('Không tìm thấy kho hàng')
-    if (!branch && !warehouse?.isHub && !warehouse?.branchId) {
-      throw new BadRequestException('Vui lòng chọn cơ sở làm việc hoặc kho Hub')
+    if (!isManager && !branch && !warehouse?.isHub && !warehouse?.branchId) {
+      throw new BadRequestException('Vui lòng chọn cơ sở làm việc hoặc kho hàng')
     }
-    if (branch && warehouse && warehouse.branchId !== branch.id) {
+    if (branch && warehouse && warehouse.branchId && warehouse.branchId !== branch.id) {
       throw new BadRequestException('Kho hàng phải thuộc cơ sở đã chọn')
     }
   }
 
   // ── PUT /users/:id/password ─────────────────────────────────
-  async resetPassword(id: string, dto: ResetPasswordDto) {
-    await this.findOne(id)
+  async resetPassword(id: string, dto: ResetPasswordDto, actor?: any) {
+    const current = await this.findOne(id)
+    if (actor && actor.role !== 'admin' && current.role === 'admin') {
+      throw new ForbiddenException('Chỉ Admin mới có quyền đặt lại mật khẩu tài khoản Admin')
+    }
     const newPassword = dto.new_password.trim()
     if (newPassword.length < 6) {
       throw new BadRequestException('Mật khẩu mới ít nhất 6 ký tự')
@@ -174,8 +233,11 @@ export class UsersService {
   }
 
   // ── DELETE /users/:id ───────────────────────────────────────
-  async remove(id: string) {
-    await this.findOne(id)
+  async remove(id: string, actor?: any) {
+    const current = await this.findOne(id)
+    if (actor && actor.role !== 'admin' && current.role === 'admin') {
+      throw new ForbiddenException('Chỉ Admin mới có quyền xóa tài khoản Admin')
+    }
     await this.prisma.user.delete({ where: { id } })
     return { message: 'Đã xóa người dùng' }
   }

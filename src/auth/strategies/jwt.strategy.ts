@@ -38,8 +38,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         role: true,
         warehouseId: true,
         branchId: true,
+        permissions: true,
         warehouse: {
-          select: { id: true, name: true, branchId: true },
+          select: { id: true, name: true, branchId: true, isHub: true },
         },
       },
     });

@@ -47,6 +47,19 @@ describe('SepayProvider', () => {
     it('should return an empty string when no invoice code is present', () => {
       expect(provider.extractInvoiceNumber({ code: 'MBVCB123456', content: 'random transfer' })).toBe('')
     })
+
+    it('should extract INV invoice codes when present', () => {
+      expect(provider.extractInvoiceNumber({ content: 'Thanh toan INV-20261101-AB12' })).toBe('INV-20261101-AB12')
+    })
+  })
+
+  describe('extractTransferContent', () => {
+    it('should extract raw transfer content from VietQR or Checkout webhook payloads', () => {
+      expect(provider.extractTransferContent({ content: 'Nguyen Van A V1 Lop Nhi T3 T5 Thang 11' }))
+        .toBe('Nguyen Van A V1 Lop Nhi T3 T5 Thang 11')
+      expect(provider.extractTransferContent({ transaction: { transaction_content: 'Tran Thi B Lop Lon Thang 10' } }))
+        .toBe('Tran Thi B Lop Lon Thang 10')
+    })
   })
 
   describe('createQrPayment', () => {

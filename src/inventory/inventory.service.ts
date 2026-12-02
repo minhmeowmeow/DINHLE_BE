@@ -10,8 +10,8 @@ export class InventoryService {
   async getWarehouses() {
     return this.prisma.warehouse.findMany({
       where: { isActive: true },
-      select: { id: true, name: true, branchId: true },
-      orderBy: { id: 'asc' },
+      select: { id: true, name: true, branchId: true, isHub: true },
+      orderBy: [{ isHub: 'desc' }, { id: 'asc' }],
     })
   }
 
@@ -76,34 +76,23 @@ export class InventoryService {
   }
 
   // ─── GET /inventory/low-stock ──────────────────────────────
-  // available <= reorderPoint: cần column comparison → giữ $queryRaw (safe vì warehouseId là số)
-  async getLowStock(user: any) {
-    const isEmployee = user.role === 'employee' && user.warehouseId
-
-    const rows = isEmployee
-      ? await this.prisma.$queryRaw<any[]>`
+  // Nhân viên cơ sở (Vin 1 / Vin 3) được xem tổng kho (tất cả kho active)
+  async getLowStock(_user: any) {
+    const rows = await this.prisma.$queryRaw<any[]>`
           SELECT i.*, w.name AS warehouse_name
           FROM inventory i
           JOIN warehouses w ON w.id = i.warehouse_id
           WHERE i.available <= i.reorder_point
-            AND i.warehouse_id = ${user.warehouseId}
-          ORDER BY i.available ASC`
-      : await this.prisma.$queryRaw<any[]>`
-          SELECT i.*, w.name AS warehouse_name
-          FROM inventory i
-          JOIN warehouses w ON w.id = i.warehouse_id
-          WHERE i.available <= i.reorder_point
+            AND w.is_active = true
           ORDER BY i.available ASC`
 
     return rows.map(r => ({ ...r, unit_cost: Number(r.unit_cost) }))
   }
 
   // ─── GET /inventory/transactions ──────────────────────────
-  async getTransactions(user: any) {
+  async getTransactions(_user: any) {
     const txns = await this.prisma.inventoryTransaction.findMany({
-      where: user.role === 'employee' && user.warehouseId
-        ? { warehouseId: user.warehouseId }
-        : {},
+      where: { warehouse: { isActive: true } },
       include: { warehouse: { select: { name: true } } },
       orderBy: { date: 'desc' },
       take: 200,
@@ -124,10 +113,7 @@ export class InventoryService {
 
     if (filters?.status && filters.status !== 'all') where.status = filters.status
     if (filters?.type && filters.type !== 'all') where.type = filters.type
-
-    if (user.role === 'employee' && user.warehouseId) {
-      where.warehouseId = user.warehouseId
-    } else if (filters?.warehouseId) {
+    if (filters?.warehouseId) {
       where.warehouseId = filters.warehouseId
     }
 

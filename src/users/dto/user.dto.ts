@@ -1,6 +1,6 @@
 import {
   IsString, IsEmail, IsOptional, IsEnum, IsDateString,
-  IsInt, MinLength, Matches, Min,
+  IsInt, MinLength, Matches, Min, IsObject,
 } from 'class-validator'
 import { Type } from 'class-transformer'
 
@@ -50,6 +50,10 @@ export class CreateUserDto {
   @Min(1)
   @IsOptional()
   branch_id?: number
+
+  @IsObject()
+  @IsOptional()
+  permissions?: Record<string, any>
 }
 
 export class UpdateUserDto {
@@ -92,6 +96,15 @@ export class UpdateUserDto {
   @Min(1)
   @IsOptional()
   branch_id?: number | null
+
+  @IsObject()
+  @IsOptional()
+  permissions?: Record<string, any> | null
+}
+
+export class UpdatePermissionsDto {
+  @IsObject()
+  permissions: Record<string, any>
 }
 
 export class ResetPasswordDto {

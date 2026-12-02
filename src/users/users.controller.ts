@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query } from '@nestjs/common'
 import { UsersService } from './users.service'
-import { CreateUserDto, UpdateUserDto, ResetPasswordDto } from './dto/user.dto'
-import { Roles } from 'src/auth/decorators'
+import { CreateUserDto, UpdateUserDto, ResetPasswordDto, UpdatePermissionsDto } from './dto/user.dto'
+import { AdminOnly, CurrentUser, Roles } from 'src/auth/decorators'
 
 // Global JwtAuthGuard + RolesGuard applied via APP_GUARD
 @Controller('users')
@@ -35,27 +35,32 @@ export class UsersController {
 
   // POST /users
   @Post()
-  create(@Body() dto: CreateUserDto) {
-    return this.usersService.create(dto)
+  create(@Body() dto: CreateUserDto, @CurrentUser() actor: any) {
+    return this.usersService.create(dto, actor)
+  }
+
+  // PUT /users/:id/permissions — CHỈ duy nhất Admin bật/tắt quyền nhân viên
+  @Put(':id/permissions')
+  @AdminOnly()
+  updatePermissions(@Param('id') id: string, @Body() dto: UpdatePermissionsDto) {
+    return this.usersService.updatePermissions(id, dto)
+  }
+
+  // PUT /users/:id/password
+  @Put(':id/password')
+  resetPassword(@Param('id') id: string, @Body() dto: ResetPasswordDto, @CurrentUser() actor: any) {
+    return this.usersService.resetPassword(id, dto, actor)
   }
 
   // PUT /users/:id
   @Put(':id')
-  update(@Param('id') id: string, @Body() dto: UpdateUserDto) {
-    return this.usersService.update(id, dto)
-  }
-
-  // PUT /users/:id/password — phải đứng TRƯỚC :id để không conflict
-  // NestJS processes static paths before dynamic, so 'password' won't match ':id'
-  // Actually NestJS uses first-match, so PUT :id/password needs explicit path
-  @Put(':id/password')
-  resetPassword(@Param('id') id: string, @Body() dto: ResetPasswordDto) {
-    return this.usersService.resetPassword(id, dto)
+  update(@Param('id') id: string, @Body() dto: UpdateUserDto, @CurrentUser() actor: any) {
+    return this.usersService.update(id, dto, actor)
   }
 
   // DELETE /users/:id
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.usersService.remove(id)
+  remove(@Param('id') id: string, @CurrentUser() actor: any) {
+    return this.usersService.remove(id, actor)
   }
 }

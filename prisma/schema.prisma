@@ -70,6 +70,7 @@ model User {
   role                        UserRole                    @default(user)
   warehouseId                 Int?                        @map("warehouse_id")
   branchId                    Int?                        @map("branch_id")
+  permissions                 Json?
   createdAt                   DateTime                    @default(now()) @map("created_at")
   updatedAt                   DateTime                    @default(now()) @updatedAt @map("updated_at")
   slipsAssigned               AdminWarehouseSlip[]        @relation("SlipAssignedTo")
@@ -1290,6 +1291,7 @@ model TrainingClass {
   branchId        Int                    @map("branch_id")
   courtId         Int?                   @map("court_id")
   weekdays        Json
+  weekdayHours    Json                   @default("[]") @map("weekday_hours")
   timeStart       String                 @map("time_start") @db.VarChar(5)
   timeEnd         String                 @map("time_end") @db.VarChar(5)
   capacity        Int                    @default(12)
@@ -1501,6 +1503,7 @@ model TuitionStatement {
   totalAmount           Decimal        @map("total_amount") @db.Decimal(12, 0)
   status                TuitionStatus  @default(issued)
   paymentMethod         String?        @map("payment_method") @db.VarChar(30)
+  transferContent       String?        @map("transfer_content") @db.VarChar(255)
   note                  String?
   issuedAt              DateTime       @default(now()) @map("issued_at")
   paidAt                DateTime?      @map("paid_at")
@@ -1509,8 +1512,18 @@ model TuitionStatement {
   student               StudentProfile @relation(fields: [studentId], references: [userId], onDelete: Cascade)
   attendances           Attendance[]
   invoice               Invoice?
+  receipt               TuitionReceipt?
 
   @@unique([studentId, periodMonth])
   @@index([periodMonth, status], map: "idx_tuition_statements_period")
   @@map("tuition_statements")
+}
+
+model TuitionReceipt {
+  statementId String           @id @map("statement_id") @db.Uuid
+  mimeType    String           @map("mime_type") @db.VarChar(32)
+  image       Bytes
+  statement   TuitionStatement @relation(fields: [statementId], references: [id], onDelete: Cascade)
+
+  @@map("tuition_receipts")
 }

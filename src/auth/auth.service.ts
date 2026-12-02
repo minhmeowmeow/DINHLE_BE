@@ -14,6 +14,7 @@ import * as bcrypt from 'bcrypt';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { isStaffManager, resolveStaffPermissions } from './staff-permissions';
 
 // ── OTP in-memory store (phone → { otp, expiresAt, username }) ──────────────
 const OTP_STORE = new Map<string, { otp: string; expiresAt: number; username: string }>();
@@ -46,7 +47,9 @@ export class AuthService {
         : null,
       role: user.role,
       warehouse_id: user.warehouseId ?? null,
+      warehouse_name: user.warehouse?.name ?? null,
       branch_id: user.branchId ?? user.warehouse?.branchId ?? null,
+      permissions: user.role === 'employee' ? resolveStaffPermissions(user) : null,
       created_at: user.createdAt,
       updated_at: user.updatedAt ?? user.createdAt,
     };
@@ -148,7 +151,8 @@ export class AuthService {
         role: true,
         warehouseId: true,
         branchId: true,
-        warehouse: { select: { branchId: true } },
+        permissions: true,
+        warehouse: { select: { branchId: true, name: true, isHub: true } },
         createdAt: true,
         updatedAt: true,
     } as const;
@@ -174,7 +178,10 @@ export class AuthService {
     const allowedRoles = dto.portal === 'training'
       ? ['student', 'coach', 'admin']
       : ['user', 'employee', 'admin'];
-    if (!allowedRoles.includes(user.role)) {
+    const canAccessPortal =
+      allowedRoles.includes(user.role) ||
+      (dto.portal === 'training' && isStaffManager(user));
+    if (!canAccessPortal) {
       throw new ForbiddenException(
         dto.portal === 'training'
           ? 'Khu vực Đào tạo chỉ dành cho học viên, huấn luyện viên và admin. Vui lòng chuyển sang Bán hàng.'
@@ -209,7 +216,8 @@ export class AuthService {
         role: true,
         warehouseId: true,
         branchId: true,
-        warehouse: { select: { branchId: true } },
+        permissions: true,
+        warehouse: { select: { branchId: true, name: true, isHub: true } },
         createdAt: true,
         updatedAt: true,
       },
@@ -248,7 +256,8 @@ export class AuthService {
         role: true,
         warehouseId: true,
         branchId: true,
-        warehouse: { select: { branchId: true } },
+        permissions: true,
+        warehouse: { select: { branchId: true, name: true, isHub: true } },
         createdAt: true,
         updatedAt: true,
       },

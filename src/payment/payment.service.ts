@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common'
+import { Prisma } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { EmailService }  from '../email/email.service'
 import { VnpayProvider } from './vnpay.provider'
@@ -7,6 +8,7 @@ import { SepayProvider } from './sepay.provider'
 import { CreatePaymentDto } from './dto/payment.dto'
 import { randomUUID } from 'crypto'
 import { HOLD_EXPIRES_MINUTES, expireStaleBookingHolds } from '../bookings/booking.helpers'
+import { normalizeTransferContent, tuitionTransferContent } from '../training/tuition-transfer'
 
 @Injectable()
 export class PaymentService {
@@ -28,7 +30,18 @@ export class PaymentService {
         booking: true,
         order: true,
         fixedSchedule: { select: { id: true, userId: true, status: true } },
-        tuitionStatement: { select: { id: true, studentId: true, status: true } },
+        tuitionStatement: {
+          select: {
+            id: true, studentId: true, status: true, periodMonth: true,
+            student: {
+              select: {
+                trainingMode: true, audience: true,
+                user: { select: { fullName: true } },
+                branch: { select: { code: true, name: true } },
+              },
+            },
+          },
+        },
       },
     })
     if (!invoice) throw new NotFoundException('Không tìm thấy hóa đơn')
@@ -158,11 +171,28 @@ export class PaymentService {
         amount,
       }
 
+      const tuition = invoice.tuitionStatement
+      const forcedTuitionContent = tuition?.student
+        ? tuitionTransferContent(tuition.student, tuition.periodMonth)
+        : null
+
+      if (forcedTuitionContent) {
+        await this.prisma.payment.update({
+          where: { id: payment.id },
+          data: {
+            gatewayResponse: { expectedTransferContent: forcedTuitionContent },
+          },
+        })
+      }
+
       // QR mode (VietQR): requires bank code + account number
       if (this.sepay.isQrConfigured()) {
         const qr = this.sepay.createQrPayment({
           invoiceNumber: invoice.code,
           amount,
+          ...(forcedTuitionContent && {
+            transferContent: forcedTuitionContent,
+          }),
         })
         result.qrImageUrl = qr.qrImageUrl
         result.bankCode = qr.bankCode
@@ -175,7 +205,7 @@ export class PaymentService {
         const checkout = this.sepay.createCheckoutForm({
           invoiceNumber: invoice.code,
           amount,
-          description: orderInfo,
+          description: forcedTuitionContent || orderInfo,
           customerId:
             invoice.booking?.userId ||
             invoice.order?.userId ||
@@ -255,13 +285,27 @@ export class PaymentService {
 
     if (!this.sepay.isPaidIpn(body)) return { success: true }
 
+    const paidAmount = this.sepay.extractPaidAmount(body)
     const invoiceNumber = this.sepay.extractInvoiceNumber(body)
-    if (!invoiceNumber) return { success: true }
+    let invoice = invoiceNumber
+      ? await this.prisma.invoice.findUnique({ where: { code: invoiceNumber } })
+      : null
 
-    const invoice = await this.prisma.invoice.findUnique({
-      where: { code: invoiceNumber },
-    })
+    // Tuition descriptions are shared across years and can also be shared by namesakes.
+    let tuitionTransactionRef: string | undefined
+    if (!invoice && this.sepay.getWebhookSecret() && /^\d+$/.test(String(body?.id ?? ''))) {
+      const rawContent = this.sepay.extractTransferContent(body)
+      if (rawContent) {
+        invoice = await this.findUnpaidTuitionInvoiceByContent(rawContent, paidAmount)
+        if (invoice) {
+          tuitionTransactionRef = `SEPAY-TUITION-${body.id}`
+          const recorded = await this.prisma.payment.findUnique({ where: { transactionRef: tuitionTransactionRef } })
+          if (recorded) return { success: true }
+        }
+      }
+    }
     if (!invoice) return { success: true }
+    if (invoice.tuitionStatementId && invoice.status !== 'unpaid') return { success: true }
 
     // Look for an existing pending payment first
     let payment = await this.prisma.payment.findFirst({
@@ -288,11 +332,64 @@ export class PaymentService {
     }
 
     const expectedAmount = parseFloat(String(payment.amount))
-    const paidAmount = this.sepay.extractPaidAmount(body)
     const success = paidAmount >= expectedAmount
 
-    await this.confirmPayment(payment.id, success, body)
+    try {
+      await this.confirmPayment(payment.id, success, body, tuitionTransactionRef)
+    } catch (error) {
+      if (!(tuitionTransactionRef && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
+        !await this.prisma.payment.findUnique({ where: { transactionRef: tuitionTransactionRef } })) throw error
+    }
     return { success: true }
+  }
+
+  private async findUnpaidTuitionInvoiceByContent(rawContent: string, paidAmount: number) {
+    const incoming = normalizeTransferContent(rawContent).toLowerCase()
+    const month = incoming.match(/\bthang (0?[1-9]|1[0-2])$/)?.[1]
+    if (!month || !Number.isSafeInteger(paidAmount) || paidAmount <= 0) return null
+
+    const candidates = await this.prisma.invoice.findMany({
+      where: {
+        status: { in: ['unpaid', 'paid'] },
+        totalSnapshot: paidAmount,
+        tuitionStatement: { periodMonth: { endsWith: `-${month.padStart(2, '0')}` } },
+      },
+      include: {
+        payments: {
+          where: { method: 'sepay' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { gatewayResponse: true },
+        },
+        tuitionStatement: {
+          select: {
+            periodMonth: true,
+            student: {
+              select: {
+                trainingMode: true,
+                audience: true,
+                user: { select: { fullName: true } },
+                branch: { select: { code: true, name: true } },
+              },
+            },
+          },
+        },
+      },
+    })
+
+    const matched = candidates.filter((inv) => {
+      const savedExpected = (inv.payments[0]?.gatewayResponse as any)?.expectedTransferContent
+      const computedExpected = inv.tuitionStatement?.student
+        ? tuitionTransferContent(inv.tuitionStatement.student, inv.tuitionStatement.periodMonth)
+        : ''
+      const targets = [savedExpected, computedExpected]
+        .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        .map((t) => normalizeTransferContent(t).toLowerCase())
+
+      return targets.includes(incoming)
+    })
+
+    return matched.length === 1 && matched[0].status === 'unpaid' ? matched[0] : null
   }
 
   // ─── Lấy trạng thái thanh toán ────────────────────────────
@@ -338,7 +435,7 @@ export class PaymentService {
   }
 
   // ─── Cập nhật kết quả giao dịch + Invoice + Order/Booking ─
-  private async confirmPayment(paymentId: string, success: boolean, rawResponse: any) {
+  private async confirmPayment(paymentId: string, success: boolean, rawResponse: any, tuitionTransactionRef?: string) {
     const payment = await this.prisma.payment.findUnique({
       where:   { id: paymentId },
       include: {
@@ -359,18 +456,47 @@ export class PaymentService {
         data: {
           status:          success ? 'success' : 'failed',
           gatewayResponse: rawResponse,
+          ...(success && tuitionTransactionRef && { transactionRef: tuitionTransactionRef }),
         },
       })
 
       if (!success) return  // Booking vẫn pending — user có thể thử lại thanh toán
 
-      // Cập nhật Invoice → paid
+      const invoice = payment.invoice
+      if (invoice.tuitionStatementId) {
+        const updated = await tx.invoice.updateMany({
+          where: { id: invoice.id, status: 'unpaid' },
+          data: { status: 'paid', paymentMethod: payment.method },
+        })
+        if (!updated.count) return
+
+        const rawTime = rawResponse?.transactionDate ?? rawResponse?.transaction?.transaction_date
+        const timestamp = typeof rawTime === 'string' ? rawTime.trim().replace(' ', 'T') : ''
+        const paidAt = new Date(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(timestamp)
+          ? `${timestamp}+07:00` : timestamp)
+        const content = rawResponse?.content ?? rawResponse?.transaction?.transaction_content
+        await tx.tuitionStatement.update({
+          where: { id: invoice.tuitionStatementId, status: 'issued' },
+          data: {
+            status: 'paid',
+            paidAt: payment.method === 'sepay' && Number.isFinite(paidAt.getTime()) ? paidAt : new Date(),
+            paymentMethod: payment.method,
+            ...(payment.method === 'sepay' && typeof content === 'string' && {
+              transferContent: content.trim().slice(0, 255) || null,
+            }),
+          },
+        })
+        await tx.attendance.updateMany({
+          where: { statementId: invoice.tuitionStatementId, isExtra: true },
+          data: { extraFeePaid: true },
+        })
+        return
+      }
+
       await tx.invoice.update({
         where: { id: payment.invoiceId },
-        data:  { status: 'paid' },
+        data: { status: 'paid' },
       })
-
-      const invoice = payment.invoice
 
       // Cập nhật trạng thái đơn hàng liên quan
       if (invoice.orderId) {
@@ -408,16 +534,6 @@ export class PaymentService {
         })
       }
 
-      if (invoice.tuitionStatementId) {
-        await tx.tuitionStatement.update({
-          where: { id: invoice.tuitionStatementId },
-          data:  {
-            status: 'paid',
-            paidAt: new Date(),
-            paymentMethod: payment.method,
-          },
-        })
-      }
     })
 
     // ── Gửi email xác nhận kèm QR sau khi payment gateway confirm ──
@@ -458,6 +574,9 @@ export class PaymentService {
     if (invoice.bookingId)          return `Thanh toan dat san - ${invoice.code}`
     if (invoice.fixedScheduleId)    return `Thanh toan lich co dinh - ${invoice.code}`
     if (invoice.orderId)            return `Thanh toan don hang - ${invoice.code}`
+    if (invoice.tuitionStatementId && invoice.tuitionStatement?.student) {
+      return tuitionTransferContent(invoice.tuitionStatement.student, invoice.tuitionStatement.periodMonth)
+    }
     if (invoice.tuitionStatementId) return `Thanh toan hoc phi - ${invoice.code}`
     return `Thanh toan - ${invoice.code}`
   }
@@ -477,7 +596,20 @@ export class PaymentService {
         order: true,
         booking: true,
         fixedSchedule: { select: { userId: true } },
-        tuitionStatement: { select: { studentId: true } },
+        tuitionStatement: {
+          select: {
+            studentId: true,
+            periodMonth: true,
+            student: {
+              select: {
+                trainingMode: true,
+                audience: true,
+                user: { select: { fullName: true } },
+                branch: { select: { code: true, name: true } },
+              },
+            },
+          },
+        },
       },
     })
     if (!invoice) throw new NotFoundException('Không tìm thấy hóa đơn')
@@ -493,6 +625,10 @@ export class PaymentService {
 
     const secret = this.sepay.getWebhookSecret()
     const amount = Number(invoice.totalSnapshot)
+    const tuitionContent = invoice.tuitionStatement?.student
+      ? tuitionTransferContent(invoice.tuitionStatement.student, invoice.tuitionStatement.periodMonth)
+      : null
+
     await this.handleSepayIpn(
       {
         id: Date.now(),
@@ -500,13 +636,18 @@ export class PaymentService {
         transferType: 'in',
         transferAmount: amount,
         code: invoice.code,
-        content: `Thanh toan SePay ${invoice.code}`,
+        content: tuitionContent ?? `Thanh toan SePay ${invoice.code}`,
         referenceCode: `SIM-${Date.now()}`,
       },
       secret ? { Authorization: `Apikey ${secret}` } : {},
     )
 
-    return { success: true, invoiceCode: invoice.code, paidAmount: amount }
+    return {
+      success: true,
+      invoiceCode: invoice.code,
+      transferContent: tuitionContent ?? invoice.code,
+      paidAmount: amount,
+    }
   }
 
   private async cancelExpiredPendingOrder(invoice: any) {
