@@ -19,6 +19,7 @@ type TrainingScope = {
   courtId: number | null;
   coachId?: string | null;
   classId?: number;
+  excludeClassSessions?: boolean;
   trialLessonId?: number;
 };
 type ReservationDates = Date | { gte: Date; lt?: Date };
@@ -426,6 +427,7 @@ async function readTrainingSchedule(
       where: {
         sessionDate: dates,
         status: { not: 'cancelled' },
+        ...(scope.excludeClassSessions && classId !== undefined && { classId: { not: classId } }),
         OR: sessionScope,
       },
       select: {

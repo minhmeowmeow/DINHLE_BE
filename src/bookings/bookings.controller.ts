@@ -92,6 +92,12 @@ export class BookingsController {
     return (user?.role === 'employee' && user.branchId) || (requested ? Number(requested) : undefined)
   }
 
+  @Get('customers')
+  @Roles('admin', 'employee')
+  searchCustomers(@Query('search') search?: string) {
+    return this.bookingsService.searchCustomers(search)
+  }
+
   // ─────────────────────────────────────────────────────
   // POST /api/bookings/release-expired
   // FE gọi khi đồng hồ đếm ngược về 0 để hủy chỗ hết hạn

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common'
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common'
 import { TrainingService } from './training.service'
 
 describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leave Requests & Finalize)', () => {
@@ -20,7 +20,7 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
       trainingClass: {
         findUnique: jest.fn(),
         findMany: jest.fn(),
-        updateMany: jest.fn(),
+        update: jest.fn(),
         delete: jest.fn(),
         deleteMany: jest.fn(),
       },
@@ -65,7 +65,7 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
       classSession: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
-        findMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
@@ -100,6 +100,8 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
       review: {
         deleteMany: jest.fn(),
       },
+      trainingTrialLesson: { findMany: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     }
     prisma.$transaction = jest.fn(async (cb: any) => {
       if (typeof cb === 'function') return cb(prisma)
@@ -632,6 +634,55 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
     await expect(service.enrollStudents(1, { studentIds: [profile.userId] })).rejects.toThrow('loại lớp')
   })
 
+  it('rejects changing coaches when a dated session conflicts outside the weekly class schedule', async () => {
+    const sessionDate = new Date('2099-03-14')
+    const weekday = sessionDate.getUTCDay()
+    prisma.user.findUnique.mockResolvedValue({ id: 'coach-target', role: 'coach' })
+    prisma.trainingClass.findUnique.mockResolvedValue({
+      id: 10, coachId: 'coach-old', courtId: null, isActive: true,
+      weekdays: [(weekday + 1) % 7], timeStart: '17:00', timeEnd: '18:00',
+    })
+    prisma.trainingClass.findMany.mockResolvedValue([{
+      name: 'Lớp ở cơ sở khác', coachId: 'coach-target', courtId: 31,
+      weekdays: [weekday], timeStart: '17:00', timeEnd: '18:00',
+    }])
+    prisma.classSession.findMany.mockImplementation(async ({ where }: any) => where.classId === 10
+      ? [{ sessionDate, timeStart: '17:30', timeEnd: '18:30' }]
+      : [])
+
+    await expect(service.updateClass(10, { coachId: 'coach-target' })).rejects.toThrow(
+      'Huấn luyện viên bị trùng với Lịch học · Lớp ở cơ sở khác',
+    )
+    expect(prisma.classSession.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ classId: { not: 10 }, OR: [{ class: { coachId: 'coach-target' } }] }),
+    }))
+    expect(prisma.trainingClass.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects transferring classes to a coach with an overlapping weekly schedule at another court', async () => {
+    const cls = {
+      id: 10, name: 'Lớp 10', coachId: 'coach-del', courtId: 30, isActive: true,
+      weekdays: [1], timeStart: '08:00', timeEnd: '09:00',
+      weekdayHours: [{ weekday: 1, timeStart: '17:00', timeEnd: '18:00' }],
+    }
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'coach-del', role: 'coach', fullName: 'HLV A', coachedClasses: [cls],
+    }).mockResolvedValueOnce({ id: 'coach-target', role: 'coach' })
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: cls.id }])
+    prisma.trainingClass.findMany.mockResolvedValueOnce([cls]).mockResolvedValueOnce([{
+      name: 'Lớp 11', coachId: 'coach-target', courtId: 31,
+      weekdays: [1], timeStart: '17:30', timeEnd: '18:30',
+    }])
+
+    await expect(service.deleteCoach('coach-del', { transferToCoachId: 'coach-target' }, 'admin-1'))
+      .rejects.toThrow(ConflictException)
+    expect(prisma.trainingClass.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ isActive: true, OR: [{ coachId: 'coach-target' }] }),
+    }))
+    expect(prisma.trainingClass.update).not.toHaveBeenCalled()
+    expect(prisma.user.delete).not.toHaveBeenCalled()
+  })
+
   it('deletes classes, coaches (with transfer or cascade), and students safely', async () => {
     // 1. Delete Class
     prisma.trainingClass.findUnique.mockResolvedValue({
@@ -663,14 +714,21 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
       BadRequestException,
     )
 
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 10 }])
+    prisma.trainingClass.findMany.mockResolvedValueOnce([{
+      id: 10, isActive: true, weekdays: [1], timeStart: '17:00', timeEnd: '18:00',
+    }]).mockResolvedValueOnce([{
+      name: 'Lớp liền giờ', coachId: 'coach-target', courtId: 31,
+      weekdays: [1], timeStart: '18:00', timeEnd: '19:00',
+    }])
     const delCoachRes = await service.deleteCoach(
       'coach-del',
       { transferToCoachId: 'coach-target' },
       'admin-1',
     )
     expect(delCoachRes.message).toContain('HLV A')
-    expect(prisma.trainingClass.updateMany).toHaveBeenCalledWith({
-      where: { coachId: 'coach-del' },
+    expect(prisma.trainingClass.update).toHaveBeenCalledWith({
+      where: { id: 10 },
       data: { coachId: 'coach-target' },
     })
     expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'coach-del' } })

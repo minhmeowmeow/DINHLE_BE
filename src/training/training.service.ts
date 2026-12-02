@@ -12,7 +12,7 @@ import {
   assertTrainingScheduleAvailable, assertTrainingTime, assertWeeklyTrainingTime,
   getTrainingSchedulePreview, lockTrainingResources, trainingHoursOnDay, type WeekdayHours,
 } from '../bookings/court-training-schedule'
-import { getBusinessNowParts } from '../common/business-time'
+import { formatBusinessDate, formatBusinessDateTime, getBusinessNowParts } from '../common/business-time'
 import { tuitionTransferContent } from './tuition-transfer'
 import { PrismaService } from '../prisma/prisma.service'
 import {
@@ -1553,10 +1553,28 @@ export class TrainingService {
     await this.prisma.$transaction(async (tx) => {
       if (assignedClassIds.length > 0) {
         if (options.transferToCoachId) {
-          await tx.trainingClass.updateMany({
-            where: { coachId: id },
-            data: { coachId: options.transferToCoachId },
+          const coachId = options.transferToCoachId
+          // Follow the same lock order as a single class edit.
+          const lockedClasses = await tx.$queryRaw<{ id: number }[]>`
+            SELECT id FROM training_classes WHERE coach_id = ${id}::uuid ORDER BY id FOR NO KEY UPDATE
+          `
+          await lockTrainingResources(tx, { courtId: null, coachId })
+          const classes = await tx.trainingClass.findMany({
+            where: { id: { in: lockedClasses.map((cls) => cls.id) } },
+            orderBy: { id: 'asc' },
           })
+          for (const cls of classes) {
+            if (cls.isActive) {
+              const weekdays = this.normalizeWeekdays(cls.weekdays)
+              const weekdayHours = weekdays.map((weekday) => ({ weekday, ...trainingHoursOnDay(cls, weekday) }))
+              await assertTrainingScheduleAvailable(tx, { courtId: null, coachId, classId: cls.id }, {
+                timeStart: cls.timeStart, timeEnd: cls.timeEnd, weekdays, weekdayHours,
+              }, true)
+            }
+            await this.assertCoachAvailableForClassSessions(tx, cls.id, coachId)
+            // The next class must also be checked against those already transferred in this transaction.
+            await tx.trainingClass.update({ where: { id: cls.id }, data: { coachId } })
+          }
         } else {
           await tx.attendance.updateMany({
             where: { makeupFor: { session: { classId: { in: assignedClassIds } } } },
@@ -2119,6 +2137,21 @@ export class TrainingService {
     return this.mapClass(created)
   }
 
+  private async assertCoachAvailableForClassSessions(tx: Prisma.TransactionClient, classId: number, coachId: string) {
+    const { dateStr, minutes } = this.getVietnamNow()
+    const today = this.parseDateOnly(dateStr)
+    const sessions = await tx.classSession.findMany({
+      where: { classId, sessionDate: { gte: today }, status: { not: 'cancelled' } },
+      select: { sessionDate: true, timeStart: true, timeEnd: true },
+      orderBy: [{ sessionDate: 'asc' }, { timeStart: 'asc' }],
+    })
+    const scope = { courtId: null, coachId, classId, excludeClassSessions: true }
+    for (const { sessionDate, timeStart, timeEnd } of sessions) {
+      if (sessionDate.getTime() === today.getTime() && this.parseHhMmToMinutes(timeEnd) <= minutes) continue
+      await assertTrainingScheduleAvailable(tx, scope, { date: sessionDate, timeStart, timeEnd }, true)
+    }
+  }
+
   async updateClass(classId: number, dto: UpdateTrainingClassDto) {
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM training_classes WHERE id = ${classId} FOR NO KEY UPDATE`
@@ -2168,19 +2201,20 @@ export class TrainingService {
       const range = { timeStart, timeEnd, weekdays, weekdayHours }
       assertWeeklyTrainingTime(range)
       const coachId = dto.coachId ?? existing.coachId
+      const coachChanged = coachId !== existing.coachId
       const isActive = dto.isActive ?? existing.isActive
-      const scheduleChanged = courtId !== existing.courtId || coachId !== existing.coachId ||
+      const scheduleChanged = courtId !== existing.courtId || coachChanged ||
         weekdays.join() !== currentWeekdays.join() || weekdays.some((day) => {
           const before = trainingHoursOnDay(existing, day)
           const after = trainingHoursOnDay(range, day)
           return before.timeStart !== after.timeStart || before.timeEnd !== after.timeEnd
         })
-      if (scheduleChanged || (!existing.isActive && isActive)) {
-        if (isActive) {
-          const scope = { courtId, coachId, classId }
-          await lockTrainingResources(tx, scope)
-          await assertTrainingScheduleAvailable(tx, scope, range, true)
-        }
+      const checkWeeklySchedule = isActive && (scheduleChanged || !existing.isActive)
+      if (checkWeeklySchedule || coachChanged) {
+        const scope = { courtId: checkWeeklySchedule ? courtId : null, coachId, classId }
+        await lockTrainingResources(tx, scope)
+        if (checkWeeklySchedule) await assertTrainingScheduleAvailable(tx, scope, range, true)
+        if (coachChanged) await this.assertCoachAvailableForClassSessions(tx, classId, coachId)
       }
 
       return tx.trainingClass.update({
@@ -2197,7 +2231,9 @@ export class TrainingService {
           ...(dto.branchId !== undefined && { branchId: dto.branchId }),
           ...(dto.courtId !== undefined && { courtId: dto.courtId }),
           ...(dto.weekdays !== undefined && { weekdays }),
-          ...((dto.weekdays !== undefined || dto.weekdayHours !== undefined) && { weekdayHours }),
+          ...((dto.weekdays !== undefined || dto.weekdayHours !== undefined) && {
+            weekdayHours: weekdayHours.map(({ weekday, timeStart, timeEnd }) => ({ weekday, timeStart, timeEnd })),
+          }),
           ...(dto.timeStart !== undefined && { timeStart: dto.timeStart }),
           ...(dto.timeEnd !== undefined && { timeEnd: dto.timeEnd }),
           ...(dto.capacity !== undefined && { capacity: dto.capacity }),
@@ -3174,10 +3210,11 @@ export class TrainingService {
   }
 
   async listLeaveRequests(
-    filters: { classId?: number; status?: string; leaveDate?: string },
+    filters: { id?: string; classId?: number; status?: string; leaveDate?: string },
     user: any,
   ) {
     const where: any = {}
+    if (filters.id) where.id = filters.id
     if (filters.classId) where.classId = Number(filters.classId)
     if (filters.status) where.status = filters.status
     if (filters.leaveDate) where.leaveDate = this.parseDateOnly(filters.leaveDate)
@@ -4330,6 +4367,7 @@ export class TrainingService {
     const vn = this.getVietnamNow()
     const todayStr = vn.dateStr
     const todayDate = this.parseDateOnly(todayStr)
+    const todayLabel = formatBusinessDate(todayDate)
     const todayDow = vn.dow
     const nowMinutes = vn.minutes
 
@@ -4371,10 +4409,10 @@ export class TrainingService {
           soundType: 'upcoming',
           severity: 'warning',
           title: `📝 Phiếu xin nghỉ mới: ${lr.student.studentCode} - ${lr.student.user.fullName}`,
-          message: `Xin nghỉ lớp "${lr.class.name}" ngày ${lr.leaveDate.toISOString().slice(0, 10)}: "${lr.reason}".`,
-          timeLabel: lr.createdAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
+          message: `Xin nghỉ lớp "${lr.class.name}" ngày ${formatBusinessDate(lr.leaveDate)}: "${lr.reason}".`,
+          timeLabel: formatBusinessDateTime(lr.createdAt),
           createdAt: lr.createdAt.getTime(),
-          href: '/admin/training/leave-requests',
+          href: `/admin/training/leave-requests?id=${lr.id}`,
         })
       }
 
@@ -4386,9 +4424,9 @@ export class TrainingService {
           severity: 'info',
           title: request.trialTitle ? 'Đăng ký học thử mới' : 'Yêu cầu tư vấn học cầu lông',
           message: `${request.fullName} muốn được tư vấn ${request.trialTitle || request.packageName || 'lịch học phù hợp'}.`,
-          timeLabel: request.createdAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
+          timeLabel: formatBusinessDateTime(request.createdAt),
           createdAt: request.createdAt.getTime(),
-          href: '/admin/training/consultations',
+          href: `/admin/training/consultations?id=${request.id}`,
         })
       }
     }
@@ -4448,9 +4486,9 @@ export class TrainingService {
             title:
               diffToStart <= 10 ? '⏰ Sắp vào ca dạy (dưới 10 phút)!' : '⏳ Sắp đến giờ lên lớp',
             message: `Còn ${diffToStart} phút nữa bắt đầu "${cls.name}" (${timeStart} – ${timeEnd}) tại ${cls.branch.name}${cls.court ? ' · ' + cls.court.name : ''}.`,
-            timeLabel: `Bắt đầu ${timeStart} hôm nay`,
+            timeLabel: `${todayLabel} · Bắt đầu ${timeStart}`,
             createdAt: Date.now(),
-            href: `/coach/classes/${cls.id}`,
+            href: `/coach/classes/${cls.id}?date=${todayStr}`,
           })
         } else if (user.role === 'admin') {
           items.push({
@@ -4460,9 +4498,9 @@ export class TrainingService {
             severity: 'info',
             title: '⏳ HLV sắp đến giờ dạy',
             message: `${cls.coach.fullName} sắp vào dạy "${cls.name}" lúc ${timeStart} (còn ${diffToStart} phút) tại ${cls.branch.name}.`,
-            timeLabel: `Ca ${timeStart} – ${timeEnd}`,
+            timeLabel: `${todayLabel} · ${timeStart} – ${timeEnd}`,
             createdAt: Date.now(),
-            href: `/coach/classes/${cls.id}`,
+            href: `/coach/classes/${cls.id}?date=${todayStr}`,
           })
         } else if (user.role === 'student') {
           items.push({
@@ -4472,9 +4510,9 @@ export class TrainingService {
             severity: 'info',
             title: '🏸 Sắp đến giờ học cầu lông',
             message: `Còn ${diffToStart} phút nữa vào lớp "${cls.name}" (${timeStart} – ${timeEnd}) cùng ${cls.coach.fullName}.`,
-            timeLabel: `Hôm nay ${timeStart}`,
+            timeLabel: `${todayLabel} · ${timeStart}`,
             createdAt: Date.now(),
-            href: '/student',
+            href: `/student#notification-class-${cls.id}`,
           })
         }
       }
@@ -4493,9 +4531,9 @@ export class TrainingService {
                 ? '🚨 Đã vào ca dạy – Chưa chốt sổ điểm danh!'
                 : '🔔 Đã đến giờ dạy – Sổ điểm danh đã mở',
             message: `Lớp "${cls.name}" (${timeStart} – ${timeEnd}) đã đến giờ. Vui lòng mở sổ điểm danh và chốt vào cuối buổi!`,
-            timeLabel: `Giờ dạy ${timeStart} hôm nay`,
+            timeLabel: `${todayLabel} · Giờ dạy ${timeStart}`,
             createdAt: Date.now(),
-            href: `/coach/classes/${cls.id}`,
+            href: `/coach/classes/${cls.id}?date=${todayStr}`,
           })
         } else if (user.role === 'admin') {
           items.push({
@@ -4508,9 +4546,9 @@ export class TrainingService {
                 ? `⚠️ HLV chưa chốt điểm danh (${minutesSinceStart} phút)`
                 : '🔔 HLV đã đến giờ lên lớp',
             message: `${cls.coach.fullName} phụ trách "${cls.name}" (${timeStart} – ${timeEnd} · ${cls.branch.name}), hiện chưa chốt sổ cuối buổi.`,
-            timeLabel: `Ca ${timeStart} hôm nay`,
+            timeLabel: `${todayLabel} · Ca ${timeStart}`,
             createdAt: Date.now(),
-            href: `/coach/classes/${cls.id}`,
+            href: `/coach/classes/${cls.id}?date=${todayStr}`,
           })
         }
       }
@@ -4545,7 +4583,8 @@ export class TrainingService {
     })
 
     for (const att of recentAttendances) {
-      const dateLabel = att.session.sessionDate.toISOString().slice(0, 10)
+      const date = this.toDateString(att.session.sessionDate)
+      const dateLabel = formatBusinessDate(att.session.sessionDate)
       const stLabel = this.statusLabelVi(att.status)
       const tagLabel = att.isExtra
         ? user.role === 'coach'
@@ -4567,9 +4606,9 @@ export class TrainingService {
           severity: att.status === 'present' || att.status === 'late' ? 'info' : 'warning',
           title: `📋 Điểm danh: ${stLabel}`,
           message: `Lớp "${att.session.class.name}" ngày ${dateLabel} (${att.session.timeStart}): ${stLabel} · ${tagLabel}.`,
-          timeLabel: new Date(att.updatedAt).toLocaleString('vi-VN'),
+          timeLabel: formatBusinessDateTime(att.updatedAt),
           createdAt: new Date(att.updatedAt).getTime(),
-          href: '/student',
+          href: `/student#notification-attendance-${att.id}`,
         })
       } else {
         items.push({
@@ -4579,9 +4618,9 @@ export class TrainingService {
           severity: 'info',
           title: `📋 Điểm danh HV: ${att.student.studentCode} - ${att.student.user.fullName}`,
           message: `${att.session.class.name} (${dateLabel} ${att.session.timeStart}) · HLV ${att.session.class.coach.fullName}: ${stLabel} · ${tagLabel}.`,
-          timeLabel: new Date(att.updatedAt).toLocaleString('vi-VN'),
+          timeLabel: formatBusinessDateTime(att.updatedAt),
           createdAt: new Date(att.updatedAt).getTime(),
-          href: `/coach/classes/${att.session.class.id}`,
+          href: `/coach/classes/${att.session.class.id}?date=${date}#notification-student-${att.studentId}`,
         })
       }
     }

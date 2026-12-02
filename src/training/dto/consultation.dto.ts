@@ -80,6 +80,10 @@ export class UpdateConsultationDto {
 
 export class ConsultationQueryDto {
   @IsOptional()
+  @IsUUID()
+  id?: string
+
+  @IsOptional()
   @IsIn(['trial', 'course'])
   type?: 'trial' | 'course'
 

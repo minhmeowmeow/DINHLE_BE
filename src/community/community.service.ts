@@ -18,6 +18,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { formatBusinessDate, formatBusinessDateTime } from '../common/business-time';
 import {
   CommunityChatMessagesQueryDto,
   CommunityFeedQueryDto,
@@ -268,8 +269,15 @@ export class CommunityService {
   async getMatches(query: CommunityMatchesQueryDto, currentUserId?: string) {
     await this.syncExpiredMatches();
 
+    const notification = query.id && currentUserId
+      ? await this.prisma.communityNotification.findFirst({
+          where: { userId: currentUserId, targetType: 'match', targetId: query.id },
+          select: { id: true },
+        })
+      : null;
     const where: Prisma.CommunityMatchWhereInput = {
-      status: {
+      id: query.id,
+      status: notification ? undefined : {
         in: [CommunityMatchStatus.open, CommunityMatchStatus.full],
       },
     };
@@ -297,7 +305,7 @@ export class CommunityService {
     return {
       matches: filtered
         .map((match) => this.mapMatch(match, currentUserId))
-        .filter((match) => !match.expired && match.status !== CommunityMatchStatus.expired),
+        .filter((match) => notification || (!match.expired && match.status !== CommunityMatchStatus.expired)),
     };
   }
 
@@ -367,20 +375,22 @@ export class CommunityService {
     const reminderItems = upcomingBookings.map((booking) => ({
       id: `booking-${booking.id}`,
       kind: CommunityNotificationKind.reminder,
-      text: `Nhắc lịch: bạn có trận tại ${booking.branch.name} lúc ${booking.timeStart} ngày ${this.formatDateOnly(booking.bookingDate)}.`,
-      time: this.formatRelativeTime(booking.createdAt),
+      text: `Nhắc lịch: bạn có trận tại ${booking.branch.name} lúc ${booking.timeStart} ngày ${formatBusinessDate(booking.bookingDate)}.`,
+      time: `${formatBusinessDate(booking.bookingDate)} · ${booking.timeStart}`,
       unread: false,
-      link: '/my-bookings',
+      link: booking.fixedScheduleId
+        ? `/my-bookings?tab=fixed#notification-fixed-schedule-${booking.fixedScheduleId}`
+        : `/my-bookings?tab=regular#notification-booking-${booking.id}`,
       actor: this.mapPlayer(user, user.communityProfile),
     }));
 
     const fixedQrReminderItems = todayFixedOccurrences.map((occurrence) => ({
       id: `fixed-qr-${occurrence.id}`,
       kind: CommunityNotificationKind.reminder,
-      text: `QR lich co dinh cua ban hom nay: ${occurrence.court?.name || occurrence.fixedSchedule.court.name} luc ${occurrence.timeStart}-${occurrence.timeEnd}. Bam de mo QR check-in.`,
-      time: 'Tu 00:00 hom nay',
+      text: `QR lịch cố định tại ${occurrence.court?.name || occurrence.fixedSchedule.court.name} từ ${occurrence.timeStart} đến ${occurrence.timeEnd}.`,
+      time: `${formatBusinessDate(occurrence.occurrenceDate)} · ${occurrence.timeStart}`,
       unread: false,
-      link: '/my-bookings',
+      link: `/my-bookings?tab=fixed#notification-fixed-schedule-${occurrence.fixedSchedule.id}`,
       actor: this.mapPlayer(user, user.communityProfile),
     }));
 
@@ -390,7 +400,7 @@ export class CommunityService {
           id: item.id,
           kind: item.kind,
           text: item.text,
-          time: this.formatRelativeTime(item.createdAt),
+          time: formatBusinessDateTime(item.createdAt),
           unread: !item.isRead,
           link:
             item.kind === CommunityNotificationKind.follow && item.actor
@@ -398,7 +408,7 @@ export class CommunityService {
               : item.targetType === 'post' && item.targetId
                 ? `/community/post/${item.targetId}`
                 : item.targetType === 'match' && item.targetId
-                  ? '/community/matches'
+                  ? `/community/matches?id=${item.targetId}#notification-match-${item.targetId}`
                   : NOTIFICATION_KIND_TO_LINK[item.kind],
           actor: item.actor
             ? this.mapPlayer(item.actor, item.actor.communityProfile)

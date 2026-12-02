@@ -1,11 +1,15 @@
-import { Controller, Post, Get, Put, Body } from '@nestjs/common';
+import {
+  Controller, Post, Get, Put, Body, Header, Param, ParseUUIDPipe,
+  StreamableFile, UploadedFile, UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/changePasword.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { CurrentUser, Public } from './decorators/index';
+import { CurrentUser, Public, SelfService } from './decorators/index';
 import { IsNotEmpty, IsString, MinLength, Matches } from 'class-validator';
 
 class ForgotPasswordDto {
@@ -46,6 +50,7 @@ export class AuthController {
   // GET /api/auth/me  (cần token)
   // Trả về user object (snake_case) — interceptor bọc thành { success: true, data: user }
   @Get('me')
+  @SelfService()
   getMe(@CurrentUser() user: any) {
     return this.authService.getProfile(user.id);
   }
@@ -59,8 +64,25 @@ export class AuthController {
 
   // GET /api/auth/profile  (alias của /me, giữ backward compat)
   @Get('profile')
+  @SelfService()
   getProfile(@CurrentUser() user: any) {
     return this.authService.getProfile(user.id);
+  }
+
+  @Put('me/avatar')
+  @SelfService()
+  @UseInterceptors(FileInterceptor('image', { limits: { files: 1, fileSize: 5 * 1024 * 1024 } }))
+  updateAvatar(@CurrentUser() user: { id: string }, @UploadedFile() image?: Express.Multer.File) {
+    return this.authService.updateAvatar(user.id, image?.buffer);
+  }
+
+  @Get('avatars/:id')
+  @Public()
+  @Header('Cache-Control', 'public, max-age=86400')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getAvatar(@Param('id', ParseUUIDPipe) id: string) {
+    const { contentType, image } = await this.authService.getAvatar(id);
+    return new StreamableFile(Buffer.from(image), { type: contentType });
   }
 
   // PUT /api/auth/change-password  (cần token)

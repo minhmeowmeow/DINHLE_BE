@@ -214,6 +214,7 @@ export class ConsultationService {
     const page = query.page || 1
     const pageSize = 20
     const where = {
+      ...(query.id ? { id: query.id } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.type ? { isTrial: query.type === 'trial' } : {}),
     }

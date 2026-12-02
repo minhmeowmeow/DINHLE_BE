@@ -1,6 +1,6 @@
 import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ADMIN_ONLY_KEY, ROLES_KEY } from '../decorators/index';
+import { ADMIN_ONLY_KEY, ROLES_KEY, SELF_SERVICE_KEY } from '../decorators/index';
 import { resolveModuleFromPath, resolveStaffPermissions } from '../staff-permissions';
 
 @Injectable()
@@ -27,6 +27,9 @@ export class RolesGuard implements CanActivate {
 
     // Admin luôn có toàn quyền
     if (user?.role === 'admin') return true;
+
+    // Các thao tác hồ sơ cá nhân chỉ dùng ID của tài khoản đã xác thực.
+    if (this.reflector.get<boolean>(SELF_SERVICE_KEY, context.getHandler())) return Boolean(user);
 
     // Lấy danh sách roles được phép từ decorator @Roles(...)
     const requiredRoles = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, [
@@ -68,6 +71,9 @@ export class RolesGuard implements CanActivate {
         if (moduleKey === 'reports') {
           throw new ForbiddenException('Chỉ tài khoản Admin mới có quyền xem phần Báo cáo');
         }
+        if (moduleKey === 'accounts') {
+          throw new ForbiddenException('Chỉ tài khoản Admin mới có quyền quản lý tài khoản');
+        }
         if (moduleKey) {
           const isRead = method === 'GET';
           let allowed = perms[moduleKey];
@@ -78,8 +84,6 @@ export class RolesGuard implements CanActivate {
               allowed = perms.bookings || perms.inventory || perms.sales;
             } else if (moduleKey === 'inventory' && /\/(warehouses|inventory\/warehouses)(\/|\?|$)/.test(url)) {
               allowed = perms.bookings || perms.sales || perms.inventory;
-            } else if (moduleKey === 'accounts' && !/activity-logs/.test(url)) {
-              allowed = perms.bookings || perms.sales;
             }
           }
 
@@ -88,9 +92,8 @@ export class RolesGuard implements CanActivate {
           }
         }
 
-        // Sau khi đã qua toàn bộ kiểm tra bật/tắt quyền, nhân viên quản lý được thực thi như Admin
-        // trên các phân hệ nghiệp vụ (giữ nguyên role='employee' trên /users để không thể sửa Admin hoặc tự bật quyền)
-        if (isManager && moduleKey !== 'accounts') {
+        // Sau khi kiểm tra quyền, nhân viên quản lý được thực thi như Admin trên các phân hệ nghiệp vụ.
+        if (isManager) {
           user.originalRole = user.role;
           user.role = 'admin';
         }

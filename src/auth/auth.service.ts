@@ -11,6 +11,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import * as bcrypt from 'bcrypt';
+import { randomUUID } from 'node:crypto';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -19,6 +20,16 @@ import { isStaffManager, resolveStaffPermissions } from './staff-permissions';
 // ── OTP in-memory store (phone → { otp, expiresAt, username }) ──────────────
 const OTP_STORE = new Map<string, { otp: string; expiresAt: number; username: string }>();
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 phút
+const avatarSelect = { select: { id: true } } as const;
+
+function avatarContentType(image: Buffer) {
+  if (image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
+  if (image.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) return 'image/jpeg';
+  if (image.subarray(0, 4).equals(Buffer.from('RIFF')) && image.subarray(8, 12).equals(Buffer.from('WEBP'))) {
+    return 'image/webp';
+  }
+  throw new BadRequestException('Ảnh đại diện phải có định dạng JPG, PNG hoặc WebP');
+}
 
 @Injectable()
 export class AuthService {
@@ -38,6 +49,7 @@ export class AuthService {
       user_code: '',          // Không có trong schema, FE dùng fallback ''
       username: user.username,
       full_name: user.fullName,
+      avatar_url: user.avatar ? `/auth/avatars/${user.avatar.id}` : null,
       email: user.email,
       phone: user.phone,
       address: user.address ?? null,
@@ -152,6 +164,7 @@ export class AuthService {
         warehouseId: true,
         branchId: true,
         permissions: true,
+        avatar: avatarSelect,
         warehouse: { select: { branchId: true, name: true, isHub: true } },
         createdAt: true,
         updatedAt: true,
@@ -217,6 +230,7 @@ export class AuthService {
         warehouseId: true,
         branchId: true,
         permissions: true,
+        avatar: avatarSelect,
         warehouse: { select: { branchId: true, name: true, isHub: true } },
         createdAt: true,
         updatedAt: true,
@@ -257,6 +271,7 @@ export class AuthService {
         warehouseId: true,
         branchId: true,
         permissions: true,
+        avatar: avatarSelect,
         warehouse: { select: { branchId: true, name: true, isHub: true } },
         createdAt: true,
         updatedAt: true,
@@ -264,6 +279,27 @@ export class AuthService {
     });
 
     return this.mapUser(user);
+  }
+
+  async updateAvatar(userId: string, image?: Buffer) {
+    if (!image?.length) throw new BadRequestException('Vui lòng chọn ảnh đại diện');
+    const data = { id: randomUUID(), contentType: avatarContentType(image), image: Uint8Array.from(image) };
+    const avatar = await this.prisma.userAvatar.upsert({
+      where: { userId },
+      create: { ...data, userId },
+      update: data,
+      select: { id: true },
+    });
+    return { avatar_url: `/auth/avatars/${avatar.id}` };
+  }
+
+  async getAvatar(id: string) {
+    const avatar = await this.prisma.userAvatar.findUnique({
+      where: { id },
+      select: { contentType: true, image: true },
+    });
+    if (!avatar) throw new NotFoundException('Không tìm thấy ảnh đại diện');
+    return avatar;
   }
 
   // ──────────────────────────────────────────────────────────────

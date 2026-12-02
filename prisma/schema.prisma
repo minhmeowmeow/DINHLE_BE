@@ -92,6 +92,7 @@ model User {
   warehouseId                 Int?                        @map("warehouse_id")
   branchId                    Int?                        @map("branch_id")
   permissions                 Json?
+  avatar                      UserAvatar?
   createdAt                   DateTime                    @default(now()) @map("created_at")
   updatedAt                   DateTime                    @default(now()) @updatedAt @map("updated_at")
   slipsAssigned               AdminWarehouseSlip[]        @relation("SlipAssignedTo")
@@ -138,6 +139,16 @@ model User {
   activityLogs                UserActivityLog[]
 
   @@map("users")
+}
+
+model UserAvatar {
+  id          String @id @default(uuid()) @db.Uuid
+  userId      String @unique @map("user_id") @db.Uuid
+  contentType String @map("content_type") @db.VarChar(32)
+  image       Bytes
+  user        User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_avatars")
 }
 
 model Court {

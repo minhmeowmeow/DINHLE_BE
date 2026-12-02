@@ -70,6 +70,26 @@ export class BookingsService implements OnModuleInit {
     private fixedScheduleService: FixedScheduleService,
   ) {}
 
+  async searchCustomers(search?: string) {
+    const term = typeof search === 'string' ? search.trim().slice(0, 100) : undefined;
+    return this.prisma.user.findMany({
+      where: {
+        role: 'user',
+        ...(term && {
+          OR: [
+            { fullName: { contains: term, mode: 'insensitive' } },
+            { username: { contains: term, mode: 'insensitive' } },
+            { phone: { contains: term } },
+            { email: { contains: term, mode: 'insensitive' } },
+          ],
+        }),
+      },
+      select: { id: true, fullName: true, username: true, phone: true, email: true },
+      orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
+      take: 10,
+    });
+  }
+
   private assertFixedOccurrenceAdjustNotice(occurrence: {
     occurrenceDate: Date;
     timeStart: string;

@@ -56,6 +56,10 @@ export class CommunityFeedQueryDto {
 
 export class CommunityMatchesQueryDto {
   @IsOptional()
+  @IsUUID()
+  id?: string;
+
+  @IsOptional()
   @IsIn(MATCH_DISTRICT_FILTER_LABELS)
   district?: (typeof MATCH_DISTRICT_FILTER_LABELS)[number];
 

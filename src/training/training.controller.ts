@@ -349,9 +349,11 @@ export class TrainingController {
     @Query('status') status: string | undefined,
     @Query('leaveDate') leaveDate: string | undefined,
     @CurrentUser() user: any,
+    @Query('id', new ParseUUIDPipe({ optional: true })) id?: string,
   ) {
     return this.trainingService.listLeaveRequests(
       {
+        id,
         classId: classId ? Number(classId) : undefined,
         status,
         leaveDate,

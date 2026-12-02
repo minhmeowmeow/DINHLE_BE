@@ -1,17 +1,16 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query } from '@nestjs/common'
 import { UsersService } from './users.service'
 import { CreateUserDto, UpdateUserDto, ResetPasswordDto, UpdatePermissionsDto } from './dto/user.dto'
-import { AdminOnly, CurrentUser, Roles } from 'src/auth/decorators'
+import { AdminOnly, CurrentUser } from 'src/auth/decorators'
 
 // Global JwtAuthGuard + RolesGuard applied via APP_GUARD
 @Controller('users')
-@Roles('admin')
+@AdminOnly()
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   // GET /users?role=admin&search=nguyen&page=1&limit=20
   @Get()
-  @Roles('admin', 'employee')
   findAll(
     @Query('role')   role?: string,
     @Query('search') search?: string,
@@ -26,9 +25,8 @@ export class UsersController {
     })
   }
 
-  // GET /users/activity-logs — Chỉ Admin và Nhân viên quản lý
+  // GET /users/activity-logs
   @Get('activity-logs')
-  @Roles('admin')
   getActivityLogs(
     @Query('userId') userId?: string,
     @Query('module') module?: string,
@@ -45,9 +43,8 @@ export class UsersController {
     })
   }
 
-  // GET /users/:id/activity-logs — Chỉ Admin và Nhân viên quản lý
+  // GET /users/:id/activity-logs
   @Get(':id/activity-logs')
-  @Roles('admin')
   getUserActivityLogs(
     @Param('id') id: string,
     @Query('page') page?: string,
@@ -62,7 +59,6 @@ export class UsersController {
 
   // GET /users/:id
   @Get(':id')
-  @Roles('admin', 'employee')
   findOne(@Param('id') id: string) {
     return this.usersService.findOne(id)
   }
@@ -75,7 +71,6 @@ export class UsersController {
 
   // PUT /users/:id/permissions — CHỈ duy nhất Admin bật/tắt quyền nhân viên
   @Put(':id/permissions')
-  @AdminOnly()
   updatePermissions(@Param('id') id: string, @Body() dto: UpdatePermissionsDto) {
     return this.usersService.updatePermissions(id, dto)
   }

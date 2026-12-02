@@ -31,7 +31,7 @@ export const DEFAULT_MANAGER_PERMISSIONS: StaffPermissions = {
   training: true,
   courts: true,
   reports: false,
-  accounts: true,
+  accounts: false,
   canView: true,
   canEdit: true,
   canDelete: true,
@@ -75,7 +75,7 @@ export function resolveStaffPermissions(user: {
     training: bool('training'),
     courts: bool('courts'),
     reports: false, // Chỉ duy nhất Admin xem được phần Báo cáo
-    accounts: bool('accounts'),
+    accounts: false,
     canView: bool('canView'),
     canEdit: bool('canEdit'),
     canDelete: bool('canDelete'),
@@ -111,7 +111,7 @@ export function sanitizePermissionsInput(
     training: bool('training'),
     courts: bool('courts'),
     reports: false, // Chỉ duy nhất Admin xem được phần Báo cáo
-    accounts: bool('accounts'),
+    accounts: false,
     canView: bool('canView'),
     canEdit: bool('canEdit'),
     canDelete: bool('canDelete'),

@@ -12,6 +12,7 @@ import { LoginDto, LoginPortal } from './dto/login.dto'
 describe('AuthService', () => {
   let service: AuthService
   let users: { findFirst: jest.Mock }
+  let avatars: { upsert: jest.Mock }
   let tokens: { sign: jest.Mock }
   let passwordHash: string
 
@@ -23,7 +24,10 @@ describe('AuthService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
-        { provide: PrismaService, useValue: { user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn() } } },
+        { provide: PrismaService, useValue: {
+          user: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
+          userAvatar: { upsert: jest.fn() },
+        } },
         { provide: JwtService, useValue: { sign: jest.fn().mockReturnValue('mock-token') } },
         { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue('7d') } },
         { provide: EmailService, useValue: { sendOtp: jest.fn(), sendBookingConfirmed: jest.fn() } },
@@ -32,11 +36,32 @@ describe('AuthService', () => {
 
     service = module.get<AuthService>(AuthService)
     users = module.get<PrismaService>(PrismaService).user as unknown as typeof users
+    avatars = module.get<PrismaService>(PrismaService).userAvatar as unknown as typeof avatars
     tokens = module.get(JwtService)
   })
 
   it('should be defined', () => {
     expect(service).toBeDefined()
+  })
+
+  it('replaces the signed-in account avatar and serves it at a new image URL', async () => {
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+    avatars.upsert.mockImplementation(async ({ create }) => ({ id: create.id }))
+
+    const first = await service.updateAvatar('self', png)
+    const second = await service.updateAvatar('self', png)
+
+    expect(first.avatar_url).toMatch(/^\/auth\/avatars\/[0-9a-f-]+$/)
+    expect(second.avatar_url).not.toBe(first.avatar_url)
+    expect(avatars.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { userId: 'self' },
+      update: expect.objectContaining({ contentType: 'image/png', image: Uint8Array.from(png) }),
+    }))
+  })
+
+  it('rejects a non-image upload before writing to the database', async () => {
+    await expect(service.updateAvatar('self', Buffer.from('<svg/>'))).rejects.toBeInstanceOf(BadRequestException)
+    expect(avatars.upsert).not.toHaveBeenCalled()
   })
 
   const cases: [string, LoginPortal, boolean][] = [

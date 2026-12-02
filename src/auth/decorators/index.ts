@@ -19,6 +19,8 @@ export const BRANCH_EMPLOYEE_KEY = 'branchEmployee';
 export const AllowBranchEmployee = () => SetMetadata(BRANCH_EMPLOYEE_KEY, true);
 export const ADMIN_ONLY_KEY = 'adminOnly';
 export const AdminOnly = () => SetMetadata(ADMIN_ONLY_KEY, true);
+export const SELF_SERVICE_KEY = 'selfService';
+export const SelfService = () => SetMetadata(SELF_SERVICE_KEY, true);
 
 
 // ─────────────────────────────────────────────────────────────
