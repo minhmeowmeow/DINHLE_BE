@@ -379,7 +379,7 @@ export class TrainingService {
   private studentCategory(mode: TrainingMode, audience: PackageAudience, groupType?: TrainingGroupType | null, isGaChien = false) {
     if (groupType) return 'NHOM'
     if (mode === 'private') return 'RIENG'
-    if (isGaChien) return 'GACHIEN'
+    if (isGaChien) return 'GA'
     return audience === 'kid' ? 'NHI' : 'LON'
   }
 
@@ -2074,7 +2074,8 @@ export class TrainingService {
       let code = dto.code?.trim().toUpperCase()
       if (!code) {
         const count = await tx.trainingClass.count()
-        const prefix = `LOP-${this.studentCategory(classType, audience, dto.groupType, isGaChien)}`
+        const classCategory = isGaChien ? 'GACHIEN' : this.studentCategory(classType, audience, dto.groupType)
+        const prefix = `LOP-${classCategory}`
         code = `${prefix}-${String(count + 1).padStart(2, '0')}`
       }
 

@@ -1101,7 +1101,7 @@ async function main() {
 
   const categoryCounters: Record<string, number> = {
     NHI: 0,
-    GACHIEN: 0,
+    GA: 0,
     LON: 0,
     RIENG: 0,
   };
@@ -1128,7 +1128,7 @@ async function main() {
   const preparedStudents = allStudents.map((st) => {
     const hasNhiTag = st.rawNames.some((n) => /\(nhí\)/i.test(n));
     const isKid = st.primarySection === 'gachien' || st.primarySection === 'nhi';
-    const category = { rieng: 'RIENG', gachien: 'GACHIEN', nhi: 'NHI', lon: 'LON' }[st.primarySection];
+    const category = { rieng: 'RIENG', gachien: 'GA', nhi: 'NHI', lon: 'LON' }[st.primarySection];
     const packageId = st.primarySection === 'rieng' ? null : isKid ? pkgNhi.id : pkgLon.id;
     const packageTotalSessions = st.primarySection === 'rieng' ? 10 : null;
     categoryCounters[category] += 1;
@@ -1217,7 +1217,6 @@ async function main() {
       guardianPhone: realPhone,
       guardianName,
       studentCode,
-      category,
       isKid,
       packageId,
       packageTotalSessions,
@@ -1255,7 +1254,7 @@ async function main() {
           branchId,
           trainingMode: item.st.primarySection === 'rieng' ? 'private' : 'monthly',
           audience: item.isKid ? 'kid' : 'adult',
-          isGaChien: item.category === 'GACHIEN',
+          isGaChien: item.st.primarySection === 'gachien',
           packageId: item.packageId,
           packageTotalSessions: item.packageTotalSessions,
           lockedPricePerSession: item.lockedPrice,
@@ -1675,7 +1674,7 @@ async function main() {
   };
   const groupPriceCounts = {
     nhi120k: createdStudents.filter((s) => s.studentCode.includes('-NHI-') && s.lockedPrice === 120000).length,
-    gaChien120k: createdStudents.filter((s) => s.studentCode.includes('-GACHIEN-') && s.lockedPrice === 120000).length,
+    gaChien120k: createdStudents.filter((s) => s.studentCode.includes('-GA-') && s.lockedPrice === 120000).length,
     lon150k: createdStudents.filter((s) => s.studentCode.includes('-LON-') && s.lockedPrice === 150000).length,
     rieng300k: createdStudents.filter((s) => s.studentCode.includes('-RIENG-') && s.lockedPrice === 300000).length,
   };

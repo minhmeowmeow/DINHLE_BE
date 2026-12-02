@@ -51,6 +51,11 @@ describe('SepayProvider', () => {
     it('should extract INV invoice codes when present', () => {
       expect(provider.extractInvoiceNumber({ content: 'Thanh toan INV-20261101-AB12' })).toBe('INV-20261101-AB12')
     })
+
+    it.each(['GA', 'GACHIEN'])('accepts imported Gà Chiến invoices with the %s prefix', (prefix) => {
+      const invoiceNumber = `INV-202611-V1-${prefix}-0001`
+      expect(provider.extractInvoiceNumber({ content: `Thanh toan ${invoiceNumber}` })).toBe(invoiceNumber)
+    })
   })
 
   describe('extractTransferContent', () => {

@@ -232,7 +232,7 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
   })
 
   it('generates distinct statements across class prefixes and returns a count without rereading the new invoices', async () => {
-    prisma.studentProfile.findMany.mockResolvedValue(['V1-NHI-0001', 'V1-GACHIEN-0001'].map((studentCode, index) => ({
+    prisma.studentProfile.findMany.mockResolvedValue(['V1-NHI-0001', 'V1-GA-0001'].map((studentCode, index) => ({
       userId: `student-${index}`, studentCode, trainingMode: 'monthly', audience: 'kid',
       user: { fullName: 'Học viên thử' }, startDate: '2026-12-01', lockedPricePerSession: 120000,
       reservedCredits: 1, attendances: [], statements: [],
@@ -251,7 +251,7 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
       where: { userId: 'student-0', reservedCredits: { gte: 1 } }, data: { reservedCredits: { decrement: 1 } },
     })
     expect(prisma.tuitionStatement.create.mock.calls.map(([input]: any) => input.data.code)).toEqual([
-      'BKHP-202612-V1-NHI-0001', 'BKHP-202612-V1-GACHIEN-0001',
+      'BKHP-202612-V1-NHI-0001', 'BKHP-202612-V1-GA-0001',
     ])
     expect(prisma.invoice.create).toHaveBeenCalledTimes(2)
     expect(prisma.tuitionStatement.findUnique).not.toHaveBeenCalled()
@@ -277,6 +277,24 @@ describe('TrainingService (Monthly Schedule, Private 5/10/15/20, Timetable, Leav
 
     expect(result.student).toMatchObject({ trainingMode: 'private', groupType, packageTotalSessions: 15 })
     expect(result.issuedCredentials.packageName).toBe(packageName)
+  })
+
+  it('issues a Gà Chiến student code using the branch GA sequence', async () => {
+    prisma.branch.findUnique.mockResolvedValue({ id: 1, code: 'V1', isActive: true })
+    prisma.studentCodeSequence.upsert.mockResolvedValue({ lastNumber: 7 })
+    prisma.user.create.mockResolvedValue({ id: 'student-1' })
+    prisma.studentProfile.findUnique.mockImplementation(async ({ where }) =>
+      where.userId ? prisma.studentProfile.create.mock.calls[0][0].data : null,
+    )
+
+    const result = await service.createStudent({
+      fullName: 'Học viên Gà Chiến', branchId: 1, trainingMode: 'monthly', audience: 'kid', isGaChien: true,
+    }, 'admin-uuid')
+
+    expect(result.student).toMatchObject({ studentCode: 'V1-GA-0007', isGaChien: true })
+    expect(prisma.studentCodeSequence.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { branchId_category: { branchId: 1, category: 'GA' } },
+    }))
   })
 
   it('rejects a private group class when the student explicitly registers alone', async () => {
