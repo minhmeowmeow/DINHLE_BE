@@ -10,7 +10,7 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/changePasword.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { CurrentUser, Public, SelfService } from './decorators/index';
+import { CurrentUser, Public, Roles, SelfService } from './decorators/index';
 import { IsNotEmpty, IsString, MinLength, Matches } from 'class-validator';
 
 class ForgotPasswordDto {
@@ -79,6 +79,16 @@ export class AuthController {
   @UseInterceptors(FileInterceptor('image', { limits: { files: 1, fileSize: 5 * 1024 * 1024 } }))
   updateAvatar(@CurrentUser() user: { id: string }, @UploadedFile() image?: Express.Multer.File) {
     return this.authService.updateAvatar(user.id, image?.buffer);
+  }
+
+  @Put('users/:id/avatar')
+  @Roles('admin')
+  @UseInterceptors(FileInterceptor('image', { limits: { files: 1, fileSize: 5 * 1024 * 1024 } }))
+  updateUserAvatar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() image?: Express.Multer.File,
+  ) {
+    return this.authService.updateAvatar(id, image?.buffer);
   }
 
   @Get('avatars/:id')

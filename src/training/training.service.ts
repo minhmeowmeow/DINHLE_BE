@@ -655,6 +655,7 @@ export class TrainingService {
       groupType: s.groupType ?? null,
       username: s.user?.username ?? s.studentCode,
       fullName: s.user?.fullName ?? '',
+      avatarUrl: s.user?.avatar?.id ? `/auth/avatars/${s.user.avatar.id}` : null,
       email: s.user?.email ?? '',
       phone: displayPhone,
       gender: s.user?.gender ?? null,
@@ -879,7 +880,7 @@ export class TrainingService {
     const students = await this.prisma.studentProfile.findMany({
       where,
       include: {
-        user: true,
+        user: { include: { avatar: { select: { id: true } } } },
         package: true,
         enrollments: {
           include: {
@@ -907,7 +908,7 @@ export class TrainingService {
     const profile = await this.prisma.studentProfile.findUnique({
       where: { userId: studentId },
       include: {
-        user: true,
+        user: { include: { avatar: { select: { id: true } } } },
         package: true,
         priceHistory: {
           include: { lockedBy: { select: { id: true, fullName: true, username: true } } },
@@ -1464,6 +1465,7 @@ export class TrainingService {
     const coaches = await this.prisma.user.findMany({
       where: { role: 'coach' },
       include: {
+        avatar: { select: { id: true } },
         coachedClasses: {
           select: {
             id: true,
@@ -1486,6 +1488,7 @@ export class TrainingService {
       id: c.id,
       username: c.username,
       fullName: c.fullName,
+      avatarUrl: c.avatar?.id ? `/auth/avatars/${c.avatar.id}` : null,
       email: c.email,
       phone: c.phone,
       gender: c.gender,
@@ -5144,7 +5147,7 @@ export class TrainingService {
     const rawProfile = await this.prisma.studentProfile.findUnique({
       where: { userId },
       include: {
-        user: true,
+        user: { include: { avatar: { select: { id: true } } } },
         package: true,
         branch: { select: { code: true, name: true } },
         enrollments: {
