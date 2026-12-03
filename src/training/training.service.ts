@@ -10,7 +10,8 @@ import * as bcrypt from 'bcrypt'
 import { randomBytes } from 'node:crypto'
 import {
   assertTrainingScheduleAvailable, assertTrainingTime, assertWeeklyTrainingTime,
-  getTrainingSchedulePreview, lockTrainingResources, trainingHoursOnDay, type WeekdayHours,
+  getTrainingSchedulePreview, lockTrainingResources, trainingHoursOnDay, trainingCourtOnDay, weekdayCourtIds,
+  trainingClassCoachIds, trainingCoachesOnDay, trainingSessionWeekday, type WeekdayHours,
 } from '../bookings/court-training-schedule'
 import { formatBusinessDate, formatBusinessDateTime, getBusinessNowParts } from '../common/business-time'
 import { tuitionTransferContent } from './tuition-transfer'
@@ -54,6 +55,28 @@ function registrationDate(session?: {
   makeupForSession?: { originalSessionDate: Date | null; sessionDate: Date } | null
 } | null) {
   return session?.makeupForSession?.originalSessionDate ?? session?.makeupForSession?.sessionDate ?? session?.originalSessionDate
+}
+
+function serializeWeekdayHours(slots: WeekdayHours[] = []) {
+  return slots.map(({ weekday, timeStart, timeEnd, courtId, coachIds }) => ({
+    weekday, timeStart, timeEnd, ...(courtId != null && { courtId }),
+    ...(coachIds?.length && { coachIds: [...new Set(coachIds)] }),
+  }))
+}
+
+function assertWeekdayCoachRoster(slots: WeekdayHours[] | undefined, roster: string[]) {
+  if (slots?.some(({ coachIds }) => coachIds?.some((id) => !roster.includes(id)))) {
+    throw new BadRequestException('Huấn luyện viên theo ngày phải thuộc danh sách HLV của lớp')
+  }
+}
+
+function trainingCoachNames(cls: {
+  coachId: string
+  coach: { fullName: string }
+  classCoaches?: { coachId: string; coach: { fullName: string } }[]
+}, ids: string[]) {
+  return ids.map((id) => id === cls.coachId ? cls.coach.fullName :
+    cls.classCoaches?.find((link) => link.coachId === id)?.coach?.fullName).filter(Boolean).join(', ')
 }
 
 const cancelledSessionsIn = (gte: Date, lt: Date): Prisma.ClassSessionWhereInput => ({
@@ -421,6 +444,13 @@ export class TrainingService {
       throw new BadRequestException('Vui lòng chọn sân tập thuộc cơ sở đã chọn')
     }
     return court
+  }
+
+  private async weekdayCourtNames(classes: TrainingClass[], db: Prisma.TransactionClient = this.prisma) {
+    const ids = [...new Set(classes.flatMap(weekdayCourtIds))]
+    if (!ids.length) return new Map<number, string>()
+    const courts = await db.court.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })
+    return new Map(courts.map(({ id, name }) => [id, name]))
   }
 
   private async generateStudentCode(
@@ -1776,6 +1806,7 @@ export class TrainingService {
       }),
     ])
 
+    const weekdayCourtNames = await this.weekdayCourtNames(classes)
     const days = weekDates.map((wd) => {
       const daySessions = sessions.filter((session) => session.sessionDate.toISOString().slice(0, 10) === wd.date)
       const movedSources = new Map(sessions
@@ -1809,7 +1840,12 @@ export class TrainingService {
           const cancelled = moved?.status === 'cancelled' || override?.status === 'cancelled'
           const unavailable = Boolean(moved) || cancelled
           const sess = override ?? daySessions.find((s) => s.classId === cls.id && s.status !== 'cancelled')
+          const coachDay = moved ?? sess
+          const assignedCoaches = trainingCoachesOnDay(cls, coachDay ? trainingSessionWeekday(coachDay) : wd.weekday, trainingClassCoachIds(cls))
+          const viewedCoach = user.role === 'coach' ? user.id : query.coachId
+          if (viewedCoach && !assignedCoaches.includes(viewedCoach)) return null
           const { timeStart, timeEnd } = sess ?? trainingHoursOnDay(cls, wd.weekday)
+          const weekdayCourt = trainingCourtOnDay(cls, wd.weekday)
           const hc = this.computeClassHeadcountForDate(cls, wd.date, approvedSet, registrationDate(sess))
           const gate = this.evaluateSessionTimeGate(wd.date, timeStart, timeEnd, user.role)
           const isFinalized = Boolean(sess?.finalizedAt || sess?.status === 'completed')
@@ -1828,12 +1864,9 @@ export class TrainingService {
             className: cls.name,
             classType: cls.classType,
             audience: cls.audience,
-            coachName:
-              cls.classCoaches?.length > 0
-                ? cls.classCoaches.map((cc) => cc.coach.fullName).join(', ')
-                : cls.coach.fullName,
+            coachName: trainingCoachNames(cls, assignedCoaches),
             branchName: cls.branch.name,
-            courtName: override?.court?.name ?? (
+            courtName: override?.court?.name ?? (weekdayCourt == null ? undefined : weekdayCourtNames.get(weekdayCourt)) ?? (
               cls.classCourts?.length > 0
                 ? cls.classCourts.map((cc) => cc.court.name).join(', ')
                 : (cls.court?.name ?? null)),
@@ -1851,7 +1884,7 @@ export class TrainingService {
             canOpenNow: !unavailable && gate.canOpen,
             lockReason: unavailable ? 'Buổi học đã được dời hoặc đã hủy' : gate.lockReason,
           }
-        }).sort((first, second) => first.timeStart.localeCompare(second.timeStart))
+        }).filter((slot) => slot !== null).sort((first, second) => first.timeStart.localeCompare(second.timeStart))
 
       return {
         ...wd,
@@ -2011,6 +2044,7 @@ export class TrainingService {
         OR: [
           { courtId: filters.courtId },
           { classCourts: { some: { courtId: filters.courtId } } },
+          { weekdayHours: { array_contains: [{ courtId: filters.courtId }] } },
         ],
       })
     }
@@ -2097,6 +2131,7 @@ export class TrainingService {
       include: {
         package: true,
         coach: { select: { id: true, fullName: true } },
+        classCoaches: { include: { coach: { select: { fullName: true } } } },
         branch: { select: { id: true, name: true } },
         court: { select: { id: true, name: true } },
         enrollments: {
@@ -2141,6 +2176,11 @@ export class TrainingService {
     )
     const headcount = this.computeClassHeadcountForDate(cls, dateStr, approvedSet, registrationDate(existingSession))
     const { timeStart, timeEnd } = existingSession ?? trainingHoursOnDay(cls, sessionDate.getUTCDay())
+    const coachDay = existingSession ? trainingSessionWeekday(existingSession) : sessionDate.getUTCDay()
+    const assignedCoaches = trainingCoachesOnDay(cls, coachDay, trainingClassCoachIds(cls))
+    const coachAssigned = user.role !== 'coach' || assignedCoaches.includes(user.id)
+    const weekdayCourt = trainingCourtOnDay(cls, sessionDate.getUTCDay())
+    const weekdayCourtName = weekdayCourt == null ? undefined : (await this.weekdayCourtNames([cls])).get(weekdayCourt)
     const cancelled = existingSession?.status === 'cancelled'
     const movedTo = !cancelled && existingSession?.originalSessionDate?.getTime() === sessionDate.getTime()
       ? this.toDateString(existingSession.sessionDate)
@@ -2148,7 +2188,7 @@ export class TrainingService {
     const timeGate = this.evaluateSessionTimeGate(dateStr, timeStart, timeEnd, user.role)
     const gate = cancelled || movedTo
       ? { ...timeGate, canOpen: false, lockReason: cancelled ? 'Buổi học đã hủy.' : `Buổi học đã dời sang ngày ${movedTo}.` }
-      : timeGate
+      : !coachAssigned ? { ...timeGate, canOpen: false, lockReason: 'Bạn không được phân công dạy buổi này.' } : timeGate
 
     return {
       date: dateStr,
@@ -2162,9 +2202,9 @@ export class TrainingService {
         weekdays: this.normalizeWeekdays(cls.weekdays),
         timeStart,
         timeEnd,
-        coachName: cls.coach.fullName,
+        coachName: trainingCoachNames(cls, assignedCoaches),
         branchName: cls.branch.name,
-        courtName: existingSession?.court?.name ?? cls.court?.name ?? null,
+        courtName: existingSession?.court?.name ?? weekdayCourtName ?? cls.court?.name ?? null,
         packageName:
           (cls.groupType || cls.isGaChien ? null : cls.package?.name) ??
           this.modeLabelVi(cls.classType, cls.audience, null, cls.groupType, cls.isGaChien),
@@ -2175,7 +2215,7 @@ export class TrainingService {
         effectiveHeadcount: cancelled || movedTo ? 0 : headcount.effectiveHeadcount,
       },
       gate,
-      existingSession: existingSession && (gate.canOpen || !existingSession.overridesRecurring)
+      existingSession: existingSession && coachAssigned && (gate.canOpen || !existingSession.overridesRecurring)
         ? {
             id: existingSession.id,
             status: existingSession.status,
@@ -2191,14 +2231,22 @@ export class TrainingService {
 
   async previewClassSchedule(dto: TrainingSchedulePreviewDto) {
     const { branchId, courtId, courtIds, coachId, coachIds, classId, trialLessonId } = dto
-    const allCourtIds = Array.from(new Set([courtId, ...(courtIds ?? [])].filter((id) => Number.isInteger(id) && id > 0)))
+    const defaultCourtIds = [...new Set([...(courtIds ?? []), ...(courtId == null ? [] : [courtId])])]
     const hours = { timeStart: dto.timeStart, timeEnd: dto.timeEnd }
     const range = dto.date
       ? { ...hours, date: this.parseDateOnly(dto.date) }
       : { ...hours, weekdays: this.normalizeWeekdays(dto.weekdays), weekdayHours: dto.weekdayHours }
-    if ('weekdays' in range && range.weekdays) assertWeeklyTrainingTime(range)
-    else assertTrainingTime(range)
-    for (const cid of allCourtIds) {
+    if ('weekdays' in range && range.weekdays) {
+      assertWeeklyTrainingTime(range)
+      assertWeekdayCoachRoster(range.weekdayHours, [...(coachIds ?? []), ...(coachId ? [coachId] : [])])
+      if (!defaultCourtIds.length && (!range.weekdays.length || range.weekdays.some((day) => trainingCourtOnDay(range, day) == null))) {
+        throw new BadRequestException('Chọn sân cho mỗi ngày học hoặc chọn sân mặc định')
+      }
+    } else {
+      assertTrainingTime(range)
+      if (!defaultCourtIds.length) throw new BadRequestException('Vui lòng chọn sân tập')
+    }
+    for (const cid of new Set([...defaultCourtIds, ...weekdayCourtIds(range)])) {
       await this.requireClassCourt(this.prisma, branchId, cid)
     }
     const targetDate = 'date' in range ? range.date : undefined
@@ -2212,18 +2260,24 @@ export class TrainingService {
     const session = cls && sourceDate && !dto.makeupForSessionId
       ? await this.findSessionToReschedule(this.prisma, cls, sourceDate)
       : null
-    if (cls && targetDate && dto.makeupForSessionId) {
-      const cancelled = await this.requireClassMakeupSource(this.prisma, cls.id, dto.makeupForSessionId)
+    const cancelled = cls && targetDate && dto.makeupForSessionId
+      ? await this.requireClassMakeupSource(this.prisma, cls.id, dto.makeupForSessionId)
+      : null
+    if (cancelled) {
       await this.assertClassDateAvailable(this.prisma, cls, targetDate, null, cancelled.makeupSession?.id)
     } else if (cls && targetDate && sourceDate && targetDate.getTime() !== sourceDate.getTime()) {
       await this.assertClassDateAvailable(this.prisma, cls, targetDate, session?.originalSessionDate ?? sourceDate, session?.id)
     }
+    const assignedCoaches = cls
+      ? trainingCoachesOnDay(cls, trainingSessionWeekday(cancelled ?? session ?? { sessionDate: sourceDate }), trainingClassCoachIds(cls))
+      : coachIds
     const weekStart = this.parseDateOnly(dto.weekStart)
     const preview = await getTrainingSchedulePreview(
       this.prisma,
       {
-        courtId, courtIds: allCourtIds, coachId: cls?.coachId ?? coachId,
-        coachIds: cls?.classCoaches.map((link) => link.coachId) ?? coachIds,
+        branchId,
+        courtId: courtId ?? null, courtIds: defaultCourtIds, coachId: cls ? undefined : coachId,
+        coachIds: assignedCoaches,
         classId, trialLessonId, excludeSessionId: session?.id,
       },
       range,
@@ -2258,6 +2312,7 @@ export class TrainingService {
       orderBy: { overridesRecurring: 'desc' },
       include: {
         court: { select: { name: true } },
+        makeupForSession: makeupOriginSelect,
         attendances: { include: { madeUpBy: { select: { id: true } } } },
       },
     })
@@ -2366,7 +2421,7 @@ export class TrainingService {
       })
       if (!cls?.isActive) throw new NotFoundException('Không tìm thấy lớp đang hoạt động')
       const cancelled = await this.requireClassMakeupSource(tx, classId, cancelledSessionId)
-      const coachIds = [cls.coachId, ...cls.classCoaches.map((link) => link.coachId)]
+      const coachIds = trainingCoachesOnDay(cls, trainingSessionWeekday(cancelled), trainingClassCoachIds(cls))
       const scope = { courtId: dto.courtId, coachIds, classId }
       await lockTrainingResources(tx, scope)
       const { dateStr, minutes } = this.getVietnamNow()
@@ -2544,21 +2599,24 @@ export class TrainingService {
       }
 
       const hours = session ?? trainingHoursOnDay(cls, weekday)
+      const weekdayCourt = trainingCourtOnDay(cls, weekday)
       const original = session?.originalSessionDate ?? source
       const replacingDay = target.getTime() === original.getTime()
       const currentCourts = session?.overridesRecurring
         ? [session.courtId]
-        : Array.from(new Set([cls.courtId, ...cls.classCourts.map((link) => link.courtId)].filter((id) => id != null)))
+        : weekdayCourt == null
+          ? Array.from(new Set([cls.courtId, ...cls.classCourts.map((link) => link.courtId)].filter((id) => id != null)))
+          : [weekdayCourt]
       if (schedule && !changingDate && currentCourts.length === 1 && currentCourts[0] === schedule.courtId &&
         hours.timeStart === schedule.timeStart && hours.timeEnd === schedule.timeEnd) return
       const scope = {
         courtId: schedule?.courtId ?? null,
-        coachId: cls.coachId, coachIds: cls.classCoaches.map((link) => link.coachId),
+        coachIds: trainingCoachesOnDay(cls, trainingSessionWeekday(session ?? { sessionDate: source }), trainingClassCoachIds(cls)),
         classId, excludeSessionId: session?.id,
       }
       await lockTrainingResources(tx, {
         ...scope,
-        courtIds: [cls.courtId, session?.courtId, ...cls.classCourts.map((link) => link.courtId)]
+        courtIds: [...currentCourts, session?.courtId]
           .filter((id): id is number => id != null),
       })
 
@@ -2619,7 +2677,7 @@ export class TrainingService {
         sessionDate: target, originalSessionDate: replacingDay || session?.makeupForSessionId ? null : original,
         timeStart: schedule?.timeStart ?? hours.timeStart,
         timeEnd: schedule?.timeEnd ?? hours.timeEnd,
-        courtId: schedule?.courtId ?? session?.courtId ?? cls.courtId,
+        courtId: schedule?.courtId ?? session?.courtId ?? weekdayCourt ?? cls.courtId,
         overridesRecurring: true,
         status: schedule ? 'scheduled' as const : 'cancelled' as const,
         ...(!schedule && { scheduleCancelledAt: new Date() }),
@@ -2630,8 +2688,10 @@ export class TrainingService {
       if (schedule) {
         const previousCourts = session?.overridesRecurring
           ? session.court?.name
-          : Array.from(new Set([cls.court?.name, ...cls.classCourts.map((link) => link.court.name)].filter(Boolean))).join(', ')
-        await this.notifyClassCoaches(tx, saved.id, [cls.coachId, ...scope.coachIds], 'Lịch buổi học đã thay đổi',
+          : weekdayCourt != null
+            ? (await this.weekdayCourtNames([cls], tx)).get(weekdayCourt)
+            : Array.from(new Set([cls.court?.name, ...cls.classCourts.map((link) => link.court.name)].filter(Boolean))).join(', ')
+        await this.notifyClassCoaches(tx, saved.id, scope.coachIds, 'Lịch buổi học đã thay đổi',
           `Lớp "${cls.name}" đổi từ ${formatBusinessDate(source)}, ${hours.timeStart}–${hours.timeEnd}${previousCourts ? ` tại ${previousCourts}` : ''} sang ${formatBusinessDate(target)}, ${schedule.timeStart}–${schedule.timeEnd}${courtName ? ` tại ${courtName}` : ''}.`)
       }
     }, { timeout: 30000 })
@@ -2653,10 +2713,7 @@ export class TrainingService {
     const courtIds = Array.from(
       new Set([...(dto.courtIds ?? []), ...(dto.courtId ? [dto.courtId] : [])].filter((id) => Number.isInteger(id) && id > 0)),
     )
-    if (courtIds.length === 0) {
-      throw new BadRequestException('Vui lòng chọn ít nhất 1 sân cho lớp học')
-    }
-    const primaryCourtId = courtIds[0]
+    const primaryCourtId = courtIds[0] ?? null
 
     const weekdays = this.normalizeWeekdays(dto.weekdays)
     if (weekdays.length === 0) {
@@ -2682,14 +2739,19 @@ export class TrainingService {
           : DEFAULT_EXTRA_SESSION_FEE)
     const range = { timeStart: dto.timeStart, timeEnd: dto.timeEnd, weekdays, weekdayHours: dto.weekdayHours }
     assertWeeklyTrainingTime(range)
+    assertWeekdayCoachRoster(range.weekdayHours, coachIds)
+    if (!courtIds.length && weekdays.some((day) => trainingCourtOnDay(range, day) == null)) {
+      throw new BadRequestException('Chọn sân cho mỗi ngày học hoặc chọn sân mặc định')
+    }
+    const weeklyCourtIds = [...new Set([...courtIds, ...weekdayCourtIds(range)])]
 
     const created = await this.prisma.$transaction(async (tx) => {
-      for (const cid of courtIds) {
+      for (const cid of weeklyCourtIds) {
         await this.requireClassCourt(tx, dto.branchId, cid)
       }
       if (dto.isActive !== false) {
-        const scope = { courtId: primaryCourtId, courtIds, coachId: primaryCoachId, coachIds }
-        await lockTrainingResources(tx, scope)
+        const scope = { branchId: dto.branchId, courtId: primaryCourtId, courtIds, coachId: primaryCoachId, coachIds }
+        await lockTrainingResources(tx, { ...scope, courtIds: weeklyCourtIds })
         await assertTrainingScheduleAvailable(tx, scope, range, true)
       }
 
@@ -2719,7 +2781,7 @@ export class TrainingService {
           branchId: dto.branchId,
           courtId: primaryCourtId,
           weekdays,
-          weekdayHours: dto.weekdayHours?.map(({ weekday, timeStart, timeEnd }) => ({ weekday, timeStart, timeEnd })) ?? [],
+          weekdayHours: serializeWeekdayHours(dto.weekdayHours),
           timeStart: dto.timeStart,
           timeEnd: dto.timeEnd,
           capacity: dto.capacity ?? 999,
@@ -2749,16 +2811,18 @@ export class TrainingService {
     return this.mapClass(created)
   }
 
-  private async assertCoachAvailableForClassSessions(tx: Prisma.TransactionClient, classId: number, coachId: string) {
+  private async assertCoachAvailableForClassSessions(tx: Prisma.TransactionClient, classId: number, coachId: string, weekdays?: number[]) {
     const { dateStr, minutes } = this.getVietnamNow()
     const today = this.parseDateOnly(dateStr)
     const sessions = await tx.classSession.findMany({
       where: { classId, sessionDate: { gte: today }, status: { not: 'cancelled' } },
-      select: { sessionDate: true, timeStart: true, timeEnd: true },
+      select: { sessionDate: true, originalSessionDate: true, makeupForSession: makeupOriginSelect, timeStart: true, timeEnd: true },
       orderBy: [{ sessionDate: 'asc' }, { timeStart: 'asc' }],
     })
     const scope = { courtId: null, coachId, classId, excludeClassSessions: true }
-    for (const { sessionDate, timeStart, timeEnd } of sessions) {
+    for (const session of sessions) {
+      if (weekdays && !weekdays.includes(trainingSessionWeekday(session))) continue
+      const { sessionDate, timeStart, timeEnd } = session
       if (sessionDate.getTime() === today.getTime() && this.parseHhMmToMinutes(timeEnd) <= minutes) continue
       await assertTrainingScheduleAvailable(tx, scope, { date: sessionDate, timeStart, timeEnd }, true)
     }
@@ -2792,19 +2856,11 @@ export class TrainingService {
             ),
           )
         : existingCourtIds
-      if (courtsProvided && nextCourtIds.length === 0) {
-        throw new BadRequestException('Vui lòng chọn ít nhất 1 sân cho lớp học')
-      }
-      const courtId = nextCourtIds[0] ?? existing.courtId
+      const courtId = nextCourtIds[0] ?? null
       const classType = dto.classType ?? existing.classType
       const audience = dto.audience ?? existing.audience
       const groupType = dto.groupType === undefined ? existing.groupType : dto.groupType
       const isGaChien = this.gaChienTrack(classType, audience, groupType, dto.isGaChien, existing.isGaChien)
-      if (dto.branchId !== undefined || courtsProvided || dto.isActive === true) {
-        for (const cid of nextCourtIds.length > 0 ? nextCourtIds : [courtId]) {
-          await this.requireClassCourt(tx, branchId, cid)
-        }
-      }
       if (branchId !== existing.branchId || classType !== existing.classType ||
         audience !== existing.audience || groupType !== existing.groupType || isGaChien !== Boolean(existing.isGaChien)) {
         const enrolled = await tx.classEnrollment.findMany({
@@ -2821,9 +2877,7 @@ export class TrainingService {
         }
       }
 
-      const existingCoachIds = Array.from(
-        new Set([existing.coachId, ...(existing.classCoaches ?? []).map((cc) => cc.coachId)].filter(Boolean)),
-      )
+      const existingCoachIds = trainingClassCoachIds(existing)
       const coachesProvided = dto.coachIds !== undefined || dto.coachId !== undefined
       const nextCoachIds = coachesProvided
         ? Array.from(
@@ -2849,34 +2903,54 @@ export class TrainingService {
       const timeStart = dto.timeStart ?? existing.timeStart
       const timeEnd = dto.timeEnd ?? existing.timeEnd
       const oldHours = (Array.isArray(existing.weekdayHours) ? existing.weekdayHours : []) as WeekdayHours[]
-      const weekdayHours = dto.weekdayHours ?? oldHours.filter((slot) => weekdays.includes(slot.weekday))
+      const weekdayHours = dto.weekdayHours ?? oldHours.filter((slot) => weekdays.includes(slot.weekday)).map((slot) => ({
+        ...slot, coachIds: slot.coachIds?.filter((id) => nextCoachIds.includes(id)),
+      }))
       const range = { timeStart, timeEnd, weekdays, weekdayHours }
       assertWeeklyTrainingTime(range)
-      const addedCoachIds = nextCoachIds.filter((id) => !existingCoachIds.includes(id))
-      const coachesChanged =
-        [...nextCoachIds].sort().join(',') !== [...existingCoachIds].sort().join(',')
+      assertWeekdayCoachRoster(weekdayHours, nextCoachIds)
+      if ((courtsProvided || dto.weekdays !== undefined || dto.weekdayHours !== undefined || dto.isActive === true) &&
+        !nextCourtIds.length && weekdays.some((day) => trainingCourtOnDay(range, day) == null)) {
+        throw new BadRequestException('Chọn sân cho mỗi ngày học hoặc chọn sân mặc định')
+      }
+      const weeklyCourtIds = [...new Set([...nextCourtIds, ...weekdayCourtIds(range)])]
+      if (dto.branchId !== undefined || courtsProvided || dto.weekdayHours !== undefined || dto.isActive === true) {
+        for (const cid of weeklyCourtIds) await this.requireClassCourt(tx, branchId, cid)
+      }
+      const coachDays = Array.from({ length: 7 }, (_, weekday) => ({
+        weekday,
+        before: trainingCoachesOnDay(existing, weekday, existingCoachIds),
+        after: trainingCoachesOnDay(range, weekday, nextCoachIds),
+      }))
+      const weeklyCoachesChanged = coachDays.some(({ weekday, before, after }) => weekdays.includes(weekday) &&
+        (before.length !== after.length || before.some((id) => !after.includes(id))))
+      const addedAssignments = nextCoachIds.map((id) => ({
+        id, weekdays: coachDays.filter(({ before, after }) => !before.includes(id) && after.includes(id)).map(({ weekday }) => weekday),
+      })).filter((entry) => entry.weekdays.length > 0)
       const courtsChanged =
         [...nextCourtIds].sort((a, b) => a - b).join(',') !== [...existingCourtIds].sort((a, b) => a - b).join(',')
       const isActive = dto.isActive ?? existing.isActive
-      const scheduleChanged = courtsChanged || coachesChanged ||
+      const scheduleChanged = courtsChanged || weeklyCoachesChanged ||
         weekdays.join() !== currentWeekdays.join() || weekdays.some((day) => {
           const before = trainingHoursOnDay(existing, day)
           const after = trainingHoursOnDay(range, day)
-          return before.timeStart !== after.timeStart || before.timeEnd !== after.timeEnd
+          return before.timeStart !== after.timeStart || before.timeEnd !== after.timeEnd ||
+            trainingCourtOnDay(existing, day) !== trainingCourtOnDay(range, day)
         })
       const checkWeeklySchedule = isActive && (scheduleChanged || !existing.isActive)
-      if (checkWeeklySchedule || addedCoachIds.length > 0) {
+      if (checkWeeklySchedule || addedAssignments.length > 0) {
         const scope = {
+          branchId,
           courtId: checkWeeklySchedule ? courtId : null,
           courtIds: checkWeeklySchedule ? nextCourtIds : [],
           coachId: primaryCoachId,
           coachIds: nextCoachIds,
           classId,
         }
-        await lockTrainingResources(tx, scope)
+        await lockTrainingResources(tx, checkWeeklySchedule ? { ...scope, courtIds: weeklyCourtIds } : scope)
         if (checkWeeklySchedule) await assertTrainingScheduleAvailable(tx, scope, range, true)
-        for (const addedCoachId of addedCoachIds) {
-          await this.assertCoachAvailableForClassSessions(tx, classId, addedCoachId)
+        for (const assignment of addedAssignments) {
+          await this.assertCoachAvailableForClassSessions(tx, classId, assignment.id, assignment.weekdays)
         }
       }
 
@@ -2906,8 +2980,8 @@ export class TrainingService {
             },
           }),
           ...(dto.weekdays !== undefined && { weekdays }),
-          ...((dto.weekdays !== undefined || dto.weekdayHours !== undefined) && {
-            weekdayHours: weekdayHours.map(({ weekday, timeStart, timeEnd }) => ({ weekday, timeStart, timeEnd })),
+          ...((dto.weekdays !== undefined || dto.weekdayHours !== undefined || (coachesProvided && oldHours.some((slot) => slot.coachIds?.length))) && {
+            weekdayHours: serializeWeekdayHours(weekdayHours),
           }),
           ...(dto.timeStart !== undefined && { timeStart: dto.timeStart }),
           ...(dto.timeEnd !== undefined && { timeEnd: dto.timeEnd }),
@@ -3212,12 +3286,19 @@ export class TrainingService {
     const weekday = sessionDate.getUTCDay()
     const session = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM training_classes WHERE id = ${classId} FOR NO KEY UPDATE`
-      const cls = await tx.trainingClass.findUnique({ where: { id: classId } })
+      const cls = await tx.trainingClass.findUnique({
+        where: { id: classId }, include: { classCoaches: { select: { coachId: true } } },
+      })
       if (!cls) throw new NotFoundException('Không tìm thấy lớp học')
       await this.assertCoachOwnsClass(cls, user)
 
       const override = await this.findClassSessionChange(tx, classId, sessionDate)
       this.assertClassSessionCanRun(override, sessionDate)
+      const coachDay = override ? trainingSessionWeekday(override) : weekday
+      const coachIds = trainingCoachesOnDay(cls, coachDay, trainingClassCoachIds(cls))
+      if (user.role === 'coach' && !coachIds.includes(user.id)) {
+        throw new ForbiddenException('Bạn không được phân công dạy buổi này')
+      }
       const hours = trainingHoursOnDay(cls, weekday)
       const timeStart = override?.timeStart ?? (dto.timeStart || hours.timeStart)
       const timeEnd = override?.timeEnd ?? (dto.timeEnd || hours.timeEnd)
@@ -3238,11 +3319,12 @@ export class TrainingService {
         })
       }
 
-      const courtId = dto.courtId ?? cls.courtId
+      const scheduledCourt = trainingCourtOnDay(cls, weekday) ?? cls.courtId
+      const courtId = dto.courtId ?? scheduledCourt
       if (dto.courtId) await this.requireClassCourt(tx, cls.branchId, courtId)
-      const matchesClass = courtId === cls.courtId && timeStart === hours.timeStart &&
+      const matchesClass = courtId === scheduledCourt && timeStart === hours.timeStart &&
         timeEnd === hours.timeEnd && this.normalizeWeekdays(cls.weekdays).includes(weekday)
-      const scope = { courtId, coachId: cls.coachId, classId: matchesClass ? classId : undefined }
+      const scope = { courtId, coachIds, classId: matchesClass ? classId : undefined }
       // A regular attendance record can still be opened for a class that has already taken place.
       if (!matchesClass || !gate.hasEndedTime) {
         await lockTrainingResources(tx, scope)
@@ -5607,6 +5689,7 @@ export class TrainingService {
       where: classWhere,
       include: {
         coach: { select: { id: true, fullName: true, username: true } },
+        classCoaches: { select: { coachId: true } },
         branch: { select: { id: true, name: true } },
         court: { select: { id: true, name: true } },
         enrollments: {
@@ -5629,11 +5712,14 @@ export class TrainingService {
       },
     })
 
+    const weekdayCourtNames = await this.weekdayCourtNames(activeClasses)
     for (const cls of activeClasses) {
       const override = cls.sessions.find((session) => session.overridesRecurring)
       if (override && (override.status === 'cancelled' || override.sessionDate.getTime() !== todayDate.getTime())) continue
       const days = this.normalizeWeekdays(cls.weekdays)
       if (!override && !days.includes(todayDow)) continue
+      const coachDay = override ? trainingSessionWeekday(override) : todayDow
+      if (user.role === 'coach' && !trainingCoachesOnDay(cls, coachDay, trainingClassCoachIds(cls)).includes(user.id)) continue
 
       if (user.role === 'student') {
         const myEnroll = cls.enrollments.find((e) => e.studentId === user.id)
@@ -5643,7 +5729,8 @@ export class TrainingService {
       }
 
       const { timeStart, timeEnd } = override ?? trainingHoursOnDay(cls, todayDow)
-      const courtName = override?.court?.name ?? cls.court?.name
+      const weekdayCourt = trainingCourtOnDay(cls, todayDow)
+      const courtName = override?.court?.name ?? (weekdayCourt == null ? undefined : weekdayCourtNames.get(weekdayCourt)) ?? cls.court?.name
       const startMin = this.parseHhMmToMinutes(timeStart)
       const endMin = this.parseHhMmToMinutes(timeEnd)
       const diffToStart = startMin - nowMinutes

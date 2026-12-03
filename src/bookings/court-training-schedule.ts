@@ -7,7 +7,7 @@ import {
 } from '../common/business-time';
 
 type TimeRange = { timeStart: string; timeEnd: string };
-export type WeekdayHours = TimeRange & { weekday: number };
+export type WeekdayHours = TimeRange & { weekday: number; courtId?: number | null; coachIds?: string[] };
 type ClassHours = TimeRange & { weekdayHours?: unknown };
 type CourtTrainingRange = TimeRange & { courtId: number; className: string };
 type CourtScope =
@@ -16,6 +16,7 @@ type CourtScope =
 type WeeklyRange = TimeRange & { weekdays: number[]; weekdayHours?: WeekdayHours[] };
 type TrainingRange = WeeklyRange | (TimeRange & { date: Date });
 type TrainingScope = {
+  branchId?: number;
   courtId: number | null;
   courtIds?: number[];
   coachId?: string | null;
@@ -77,12 +78,42 @@ export function assertTrainingTime(range: TimeRange) {
   }
 }
 
-export function trainingHoursOnDay(schedule: ClassHours, weekday: number): TimeRange {
-  const hours = Array.isArray(schedule.weekdayHours)
+function weekdaySlot(schedule: { weekdayHours?: unknown }, weekday: number) {
+  return Array.isArray(schedule.weekdayHours)
     ? (schedule.weekdayHours as WeekdayHours[]).find((slot) => slot.weekday === weekday)
     : undefined;
-  const { timeStart, timeEnd } = hours ?? schedule;
+}
+
+export function trainingHoursOnDay(schedule: ClassHours, weekday: number): TimeRange {
+  const { timeStart, timeEnd } = weekdaySlot(schedule, weekday) ?? schedule;
   return { timeStart, timeEnd };
+}
+
+export function trainingCourtOnDay(schedule: ClassHours, weekday: number) {
+  return weekdaySlot(schedule, weekday)?.courtId ?? null;
+}
+
+export function trainingClassCoachIds(cls: { coachId?: string | null; classCoaches?: { coachId: string }[] }) {
+  return [...new Set([...(cls.coachId ? [cls.coachId] : []), ...(cls.classCoaches ?? []).map((link) => link.coachId)])];
+}
+
+export function trainingCoachesOnDay(schedule: { weekdayHours?: unknown }, weekday: number, coachIds: string[]) {
+  const assigned = weekdaySlot(schedule, weekday)?.coachIds;
+  return assigned?.length ? coachIds.filter((id) => assigned.includes(id)) : coachIds;
+}
+
+export function trainingSessionWeekday(session: {
+  sessionDate: Date;
+  originalSessionDate?: Date | null;
+  makeupForSession?: { sessionDate: Date; originalSessionDate?: Date | null } | null;
+}) {
+  return (session.makeupForSession?.originalSessionDate ?? session.makeupForSession?.sessionDate ??
+    session.originalSessionDate ?? session.sessionDate).getUTCDay();
+}
+
+export function weekdayCourtIds(schedule: ClassHours) {
+  const slots = Array.isArray(schedule.weekdayHours) ? schedule.weekdayHours as WeekdayHours[] : [];
+  return [...new Set(slots.flatMap(({ courtId }) => courtId == null ? [] : [courtId]))];
 }
 
 export function assertWeeklyTrainingTime(range: WeeklyRange) {
@@ -172,10 +203,16 @@ export async function getCourtTrainingRangesForDates(
       ? db.trainingClass.findMany({
           where: {
             isActive: true,
-            OR: [{ court }, { classCourts: { some: { court } } }],
+            OR: [
+              { court }, { classCourts: { some: { court } } },
+              scope.courtId
+                ? { weekdayHours: { array_contains: [{ courtId: scope.courtId }] } }
+                : { branchId: scope.branchId },
+            ],
           },
           select: {
             courtId: true,
+            branchId: true,
             classCourts: { select: { courtId: true, court: { select: { branchId: true } } } },
             name: true,
             weekdays: true,
@@ -234,7 +271,10 @@ export async function getCourtTrainingRangesForDates(
       const weekday = date.getUTCDay();
       if (date < today || overrides.has(key) || !meetsOn(cls.weekdays, weekday)) continue;
       const hours = trainingHoursOnDay(cls, weekday);
-      for (const courtId of matchedCourtIds) {
+      const selectedCourt = trainingCourtOnDay(cls, weekday);
+      const matchesScope = scope.courtId ? scope.courtId === selectedCourt : cls.branchId === scope.branchId;
+      const dateCourtIds = selectedCourt == null ? matchedCourtIds : matchesScope ? [selectedCourt] : [];
+      for (const courtId of dateCourtIds) {
         ranges.get(key)?.push({ courtId, className: cls.name, ...hours });
       }
     }
@@ -460,7 +500,8 @@ async function readTrainingSchedule(
   includeOwners: boolean,
 ) {
   const { classId, trialLessonId } = scope;
-  const targetCourtIds = resolveScopeCourtIds(scope);
+  const defaultCourtIds = resolveScopeCourtIds(scope);
+  const targetCourtIds = [...new Set([...defaultCourtIds, ...weekdayCourtIds(range)])];
   const targetCoachIds = resolveScopeCoachIds(scope);
   const ownOverrides = classId !== undefined && 'weekdays' in range && !scope.excludeClassSessions;
   const overrideFilter = {
@@ -471,6 +512,7 @@ async function readTrainingSchedule(
   if (targetCourtIds.length > 0) {
     classScope.push({ courtId: { in: targetCourtIds } });
     classScope.push({ classCourts: { some: { courtId: { in: targetCourtIds } } } });
+    classScope.push(...targetCourtIds.map((courtId) => ({ weekdayHours: { array_contains: [{ courtId }] } })));
     sessionScope.push({ courtId: { in: targetCourtIds } });
   }
   if (targetCoachIds.length > 0) {
@@ -497,6 +539,7 @@ async function readTrainingSchedule(
       : db.trainingClass.findMany({
           where: {
             isActive: true,
+            ...(scope.branchId !== undefined && { branchId: scope.branchId }),
             id: classId === undefined ? undefined : { not: classId },
             OR: classScope,
           },
@@ -529,9 +572,14 @@ async function readTrainingSchedule(
                   AND: [
                     { OR: [{ sessionDate: dates }, { classId, overridesRecurring: true, originalSessionDate: dates }] },
                     { OR: [{ status: { not: 'cancelled' as const } }, { classId, overridesRecurring: true }] },
+                    ...(scope.branchId !== undefined ? [{ class: { branchId: scope.branchId } }] : []),
                   ],
                 }
-              : { sessionDate: dates, status: { not: 'cancelled' as const } }),
+              : {
+                  sessionDate: dates,
+                  status: { not: 'cancelled' as const },
+                  ...(scope.branchId !== undefined && { class: { branchId: scope.branchId } }),
+                }),
             ...(scope.excludeClassSessions && classId !== undefined && { classId: { not: classId } }),
             ...(scope.excludeSessionId && { id: { not: scope.excludeSessionId } }),
             OR: sessionScope,
@@ -541,6 +589,7 @@ async function readTrainingSchedule(
             sessionDate: true,
             originalSessionDate: true,
             makeupForSessionId: true,
+            makeupForSession: { select: { sessionDate: true, originalSessionDate: true } },
             status: true,
             timeStart: true,
             timeEnd: true,
@@ -551,8 +600,9 @@ async function readTrainingSchedule(
               select: {
                 name: true,
                 coachId: true,
+                weekdayHours: true,
                 ...(includeOwners && { coach: { select: scheduleAccountSelect } }),
-                classCoaches: { select: { coachId: true } },
+                classCoaches: { select: { coachId: true, ...(includeOwners && { coach: { select: scheduleAccountSelect } }) } },
               },
             },
           },
@@ -564,6 +614,7 @@ async function readTrainingSchedule(
             id: trialLessonId === undefined ? undefined : { not: trialLessonId },
             isPublished: true,
             deletedAt: null,
+            ...(scope.branchId !== undefined && { branchId: scope.branchId }),
             startsAt: trialStartDates(dates),
             OR: [
               ...(targetCourtIds.length === 0 ? [] : [{ courtId: { in: targetCourtIds } }]),
@@ -581,19 +632,34 @@ async function readTrainingSchedule(
           },
         }),
   ]);
-  const reservations = reservationLists.flat();
+  const requestedCourts = (weekday: number) => {
+    const selectedCourt = trainingCourtOnDay(range, weekday);
+    return selectedCourt == null ? defaultCourtIds : [selectedCourt];
+  };
+  const requestedCoaches = (weekday: number) =>
+    'weekdayHours' in range ? trainingCoachesOnDay(range, weekday, targetCoachIds) : targetCoachIds;
+  const reservations = reservationLists.flatMap((entries, index) => entries.filter(
+    (entry) => requestedCourts(new Date(entry.date).getUTCDay()).includes(targetCourtIds[index]),
+  ));
+  const recurringCourtIds = [...new Set(classes.flatMap(weekdayCourtIds))];
+  const recurringCourts = includeOwners && recurringCourtIds.length > 0
+    ? await db.court.findMany({ where: { id: { in: recurringCourtIds } }, select: { id: true, name: true } })
+    : [];
+  const courtNames = new Map(recurringCourts.map(({ id, name }) => [id, name]));
 
   function lesson(
     name: string,
     time: TimeRange,
+    weekday: number,
     entryCourts: Array<number | null>,
     entryCoaches: Array<string | null>,
     courtName?: string,
     owner?: ScheduleOwner | null,
     kind: 'training' | 'trial' = 'training',
-  ): ScheduleEntry {
-    const sameCourt = entryCourts.some((cid) => cid !== null && targetCourtIds.includes(cid));
-    const sameCoach = entryCoaches.some((cid) => cid !== null && targetCoachIds.includes(cid));
+  ): ScheduleEntry | null {
+    const sameCourt = entryCourts.some((cid) => cid !== null && requestedCourts(weekday).includes(cid));
+    const sameCoach = entryCoaches.some((cid) => cid !== null && requestedCoaches(weekday).includes(cid));
+    if (!sameCourt && !sameCoach) return null;
     return {
       timeStart: time.timeStart,
       timeEnd: time.timeEnd,
@@ -609,6 +675,15 @@ async function readTrainingSchedule(
     };
   }
 
+  const coachOwner = (cls: {
+    coachId: string;
+    coach?: ScheduleAccount;
+    classCoaches?: { coachId: string; coach?: ScheduleAccount }[];
+  }, assigned: string[], weekday: number) => {
+    const id = requestedCoaches(weekday).find((coachId) => assigned.includes(coachId)) ?? assigned[0];
+    return scheduleOwner(undefined, id === cls.coachId ? cls.coach : cls.classCoaches?.find((link) => link.coachId === id)?.coach);
+  };
+
   const recurring = classes.flatMap((cls) => {
     const clsCourtIds = Array.from(
       new Set([
@@ -616,31 +691,28 @@ async function readTrainingSchedule(
         ...(cls.classCourts ?? []).map((cc) => cc.courtId),
       ]),
     );
-    const clsCoachIds = Array.from(
-      new Set([
-        cls.coachId,
-        ...(cls.classCoaches ?? []).map((cc) => cc.coachId),
-      ]),
-    );
-    const matchedCourt = (cls.classCourts ?? []).find((cc) => targetCourtIds.includes(cc.courtId));
-    const courtName = matchedCourt?.court?.name ?? cls.court?.name;
+    const clsCoachIds = trainingClassCoachIds(cls);
     const excludedDates = new Set((cls.sessions ?? []).flatMap(({ sessionDate, originalSessionDate }) =>
       originalSessionDate ? [dateToken(sessionDate), dateToken(originalSessionDate)] : [dateToken(sessionDate)],
     ));
     return Array.from({ length: 7 }, (_, day) => day)
       .filter((day) => meetsOn(cls.weekdays, day))
-      .map((weekday) => ({
-        ...lesson(
+      .flatMap((weekday) => {
+        const selectedCourt = trainingCourtOnDay(cls, weekday);
+        const matchedCourt = (cls.classCourts ?? []).find((cc) => requestedCourts(weekday).includes(cc.courtId));
+        const courtName = selectedCourt == null ? matchedCourt?.court?.name ?? cls.court?.name : courtNames.get(selectedCourt);
+        const assignedCoaches = trainingCoachesOnDay(cls, weekday, clsCoachIds);
+        const entry = lesson(
           cls.name,
           trainingHoursOnDay(cls, weekday),
-          clsCourtIds,
-          clsCoachIds,
+          weekday,
+          selectedCourt == null ? clsCourtIds : [selectedCourt],
+          assignedCoaches,
           courtName,
-          scheduleOwner(undefined, cls.coach),
-        ),
-        weekday,
-        excludedDates,
-      }));
+          coachOwner(cls, assignedCoaches, weekday),
+        );
+        return entry ? [{ ...entry, weekday, excludedDates }] : [];
+      });
   });
   const overrides = ownOverrides
     ? sessions.filter((session) => session.overridesRecurring && session.classId === classId)
@@ -661,46 +733,30 @@ async function readTrainingSchedule(
         classId !== undefined &&
         session.classId === classId &&
         session.courtId !== null &&
-        targetCourtIds.includes(session.courtId) &&
+        requestedCourts(weekday).includes(session.courtId) &&
         range.weekdays.includes(weekday) &&
         session.timeStart === hours.timeStart &&
         session.timeEnd === hours.timeEnd
       )
         return [];
-      const sessionCoachIds = Array.from(
-        new Set([
-          session.class.coachId,
-          ...(session.class.classCoaches ?? []).map((cc) => cc.coachId),
-        ]),
-      );
-      return [
-        {
-          ...lesson(
-            session.class.name,
-            session,
-            [session.courtId],
-            sessionCoachIds,
-            session.court?.name,
-            scheduleOwner(undefined, session.class.coach),
-          ),
-          date: dateToken(session.sessionDate),
-        },
-      ];
+      const sessionCoachIds = trainingCoachesOnDay(session.class, trainingSessionWeekday(session), trainingClassCoachIds(session.class));
+      const entry = lesson(session.class.name, session, weekday, [session.courtId], sessionCoachIds,
+        session.court?.name, coachOwner(session.class, sessionCoachIds, weekday));
+      return entry ? [{ ...entry, date: dateToken(session.sessionDate) }] : [];
     }),
-    ...trials.map((trial) => {
+    ...trials.flatMap((trial) => {
       const trialRange = getTrialScheduleRange(trial.startsAt, trial.endsAt);
-      return {
-        ...lesson(
+      const entry = lesson(
           trial.title,
           trialRange,
+          trialRange.date.getUTCDay(),
           [trial.courtId],
           [trial.coachId],
           trial.court?.name,
           scheduleOwner(trial.coachName, trial.coach),
           'trial',
-        ),
-        date: dateToken(trialRange.date),
-      };
+        );
+      return entry ? [{ ...entry, date: dateToken(trialRange.date) }] : [];
     }),
   ];
   return { recurring, dated, overrides, overrideDates };
