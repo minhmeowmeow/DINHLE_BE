@@ -63,6 +63,7 @@ export class AuthController {
   // PUT /api/auth/me  (cần token)
   // FE gửi { full_name, email, phone, address, gender, date_of_birth }
   @Put('me')
+  @SelfService()
   updateMe(@CurrentUser() user: any, @Body() dto: UpdateProfileDto) {
     return this.authService.updateProfile(user.id, dto);
   }
