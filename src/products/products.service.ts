@@ -1,8 +1,35 @@
 // src/products/products.service.ts
-import { Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import { randomUUID } from 'crypto'
 import type { Prisma } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { QueryProductDto, CreateProductDto, UpdateProductDto } from './dto/product.dto'
+
+function detectImageContentType(image: Buffer): string {
+  if (image.length >= 3 && image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (
+    image.length >= 8 &&
+    image[0] === 0x89 &&
+    image[1] === 0x50 &&
+    image[2] === 0x4e &&
+    image[3] === 0x47
+  ) {
+    return 'image/png'
+  }
+  if (
+    image.length >= 12 &&
+    image.toString('ascii', 0, 4) === 'RIFF' &&
+    image.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp'
+  }
+  if (image.length >= 6 && (image.toString('ascii', 0, 6) === 'GIF87a' || image.toString('ascii', 0, 6) === 'GIF89a')) {
+    return 'image/gif'
+  }
+  throw new BadRequestException('Chỉ hỗ trợ ảnh định dạng JPG, PNG, WebP hoặc GIF')
+}
 
 const productCardSelect = {
   id: true,
@@ -228,6 +255,34 @@ export class ProductsService {
     await this.findOne(id, { includeServiceOnly: true })
     await this.prisma.product.delete({ where: { id } })
     return { message: 'Đã xóa sản phẩm' }
+  }
+
+  async saveUploadedImage(buffer?: Buffer, scope = 'product') {
+    if (!buffer || buffer.length === 0) {
+      throw new BadRequestException('Không có file ảnh')
+    }
+    const contentType = detectImageContentType(buffer)
+    const saved = await this.prisma.uploadedImage.create({
+      data: {
+        id: randomUUID(),
+        scope,
+        contentType,
+        image: Uint8Array.from(buffer),
+      },
+      select: { id: true },
+    })
+    return { url: `/api/products/images/${saved.id}` }
+  }
+
+  async getUploadedImage(id: string) {
+    const found = await this.prisma.uploadedImage.findUnique({
+      where: { id },
+      select: { contentType: true, image: true },
+    })
+    if (!found) {
+      throw new NotFoundException('Không tìm thấy ảnh sản phẩm')
+    }
+    return found
   }
 
   private transformCard(raw: ProductCardRow & { _count?: { reviews?: number } }) {

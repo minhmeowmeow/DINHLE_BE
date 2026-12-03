@@ -1,13 +1,10 @@
 // src/products/products.controller.ts
 import {
   Controller, Get, Post, Put, Delete,
-  Param, Query, Body, ParseIntPipe,
-  UploadedFile, UseInterceptors,
+  Param, Query, Body, Header, ParseIntPipe, ParseUUIDPipe,
+  StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common'
 import { FileInterceptor } from '@nestjs/platform-express'
-import { diskStorage } from 'multer'
-import { extname, join } from 'path'
-import * as fs from 'fs'
 import { ProductsService } from './products.service'
 import { QueryProductDto, CreateProductDto, UpdateProductDto } from './dto/product.dto'
 import { Public, Roles } from '../auth/decorators/index'
@@ -37,29 +34,26 @@ export class ProductsController {
     return this.productsService.getBrands()
   }
 
-  // POST /api/products/upload-image — Admin uploads product image
+  // POST /api/products/upload-image — Lưu vĩnh viễn vào PostgreSQL (không mất khi dyno restart)
   @Roles('admin', 'employee')
   @Post('upload-image')
   @UseInterceptors(
     FileInterceptor('image', {
-      storage: diskStorage({
-        destination: (_req, _file, cb) => {
-          const dir = join(process.cwd(), 'uploads', 'products')
-          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-          cb(null, dir)
-        },
-        filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`
-          cb(null, `${unique}${extname(file.originalname)}`)
-        },
-      }),
-      limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
+      limits: { files: 1, fileSize: 5 * 1024 * 1024 }, // 5MB
     }),
   )
-  uploadImage(@UploadedFile() file: Express.Multer.File) {
-    if (!file) return { success: false, message: 'Không có file ảnh' }
-    const url = `/uploads/products/${file.filename}`
-    return { success: true, data: { url } }
+  uploadImage(@UploadedFile() file?: Express.Multer.File) {
+    return this.productsService.saveUploadedImage(file?.buffer, 'product')
+  }
+
+  // GET /api/products/images/:id — Phục vụ ảnh sản phẩm công khai từ DB
+  @Public()
+  @Get('images/:id')
+  @Header('Cache-Control', 'public, max-age=31536000, immutable')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getProductImage(@Param('id', ParseUUIDPipe) id: string) {
+    const { contentType, image } = await this.productsService.getUploadedImage(id)
+    return new StreamableFile(Buffer.from(image), { type: contentType })
   }
 
   // GET /api/products/:id
