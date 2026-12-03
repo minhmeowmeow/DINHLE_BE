@@ -34,6 +34,7 @@ import {
   MarkStatementPaidDto,
   OpenSessionDto,
   RecordTuitionPaymentDetailsDto,
+  RenewTrainingDto,
   ReviewLeaveRequestDto,
   SaveSessionAttendanceDto,
   StudentCheckoutSepayDto,
@@ -140,6 +141,16 @@ export class TrainingController {
     @CurrentUser() user: any,
   ) {
     return this.trainingService.updateStudent(id, dto, user.id)
+  }
+
+  @Post('students/:id/renew')
+  @Roles('admin', 'employee')
+  renewStudentTraining(
+    @Param('id') id: string,
+    @Body() dto: RenewTrainingDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.trainingService.renewStudentTraining(id, dto, user)
   }
 
   @Delete('students/:id')
@@ -520,6 +531,12 @@ export class TrainingController {
   @Roles('student')
   checkoutMyTuitionSepay(@Body() dto: StudentCheckoutSepayDto, @CurrentUser() user: any) {
     return this.trainingService.studentCheckoutSepay(user.id, dto.month)
+  }
+
+  @Post('me/renew')
+  @Roles('student')
+  renewMyTraining(@Body() dto: RenewTrainingDto, @CurrentUser() user: any) {
+    return this.trainingService.renewStudentTraining(user.id, dto, user)
   }
 
   // ── Training & Schedule Notifications ──────────────────────────────────────

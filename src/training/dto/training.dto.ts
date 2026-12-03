@@ -912,3 +912,20 @@ export class StudentCheckoutSepayDto {
   @Matches(/^\d{4}-\d{2}$/, { message: 'month phải theo định dạng YYYY-MM' })
   month?: string
 }
+
+export class RenewTrainingDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}$/, { message: 'Tháng gia hạn phải đúng định dạng YYYY-MM' })
+  month?: string
+
+  @IsOptional()
+  @IsInt()
+  @IsIn([5, 10, 15, 20], { message: 'Số buổi gói kèm riêng chỉ hỗ trợ 5, 10, 15 hoặc 20 buổi' })
+  packageTotalSessions?: number
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  note?: string
+}

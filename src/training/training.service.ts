@@ -5194,6 +5194,8 @@ export class TrainingService {
       (s) => s.periodMonth === currentMonth && s.status !== 'cancelled',
     )
 
+    // Không tự động gia hạn khi hết gói hoặc sang tháng mới:
+    // Học viên hoặc Admin chủ động bấm gia hạn qua form gia hạn.
     const unbilledByMonth: Array<{
       month: string
       billingType: 'monthly' | 'private'
@@ -5207,37 +5209,28 @@ export class TrainingService {
       amount: number
     }> = []
 
-    if (!hasCurrentMonthStatement) {
-      const calc = this.buildStudentMonthCalculation(
-        {
-          ...rawProfile,
-          enrollments: rawProfile.enrollments.map((enrollment) => ({
-            ...enrollment,
-            class: { ...enrollment.class, sessions: enrollment.class.sessions.filter((session) => session.status === 'cancelled' && !session.makeupForSessionId) },
-          })),
-        },
-        currentMonth,
-        true,
-      )
-      if (calc.estimatedTotal > 0) {
-        unbilledByMonth.push({
-          month: currentMonth,
-          billingType: calc.mode,
-          scheduledSessions: calc.scheduledSessions,
-          scheduledDates: calc.scheduledDates,
-          midMonthApplied: calc.midMonthApplied,
-          effectiveStartDate: calc.effectiveStartDate,
-          reservedDeductedCount: calc.reservedDeductedCount,
-          tuitionCreditApplied: calc.tuitionCreditApplied,
-          extraUnpaidCount: calc.extraUnpaidCount,
-          amount: calc.estimatedTotal,
-        })
-      }
-    }
-
-    const unbilledAmount = unbilledByMonth.reduce((sum, x) => sum + x.amount, 0)
+    const unbilledAmount = 0
+    const nextSuggestedMonth = hasCurrentMonthStatement
+      ? this.nextMonthString(currentMonth)
+      : currentMonth
+    const remainingSessions = detail.progress.remainingSessions
+    const isExpired =
+      detail.trainingMode === 'private'
+        ? remainingSessions !== null && remainingSessions <= 0
+        : !hasCurrentMonthStatement
 
     return {
+      renewalStatus: {
+        mode: detail.trainingMode,
+        isExpired,
+        currentMonth,
+        nextSuggestedMonth,
+        hasCurrentMonthRenewed: hasCurrentMonthStatement,
+        remainingSessions,
+        totalSessions: detail.progress.totalSessions,
+        lockedPricePerSession: detail.lockedPricePerSession,
+        activeStatus: detail.status,
+      },
       profile: {
         userId: detail.userId,
         studentCode: detail.studentCode,
@@ -5348,6 +5341,145 @@ export class TrainingService {
     }
 
     return this.mapStatement(ready)
+  }
+
+  private nextMonthString(ym: string): string {
+    const [y, m] = ym.split('-').map(Number)
+    const dt = new Date(Date.UTC(y, m, 1))
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`
+  }
+
+  async renewStudentTraining(
+    studentId: string,
+    dto: { month?: string; packageTotalSessions?: number; note?: string },
+    actor: { id: string; role: string },
+  ) {
+    const profile = await this.prisma.studentProfile.findUnique({
+      where: { userId: studentId },
+      include: { user: true, package: true },
+    })
+    if (!profile) throw new NotFoundException('Không tìm thấy hồ sơ học viên')
+
+    const currentMonth = this.currentMonthString()
+    const now = new Date()
+
+    if (profile.trainingMode === 'private') {
+      const quota = dto.packageTotalSessions ?? profile.packageTotalSessions ?? 10
+      const lockedPrice = this.toNumber(profile.lockedPricePerSession)
+      const renewalNote = dto.note?.trim()
+        ? `${profile.note ? `${profile.note}\n` : ''}[Gia hạn gói ${quota} buổi]: ${dto.note.trim()}`
+        : profile.note
+
+      await this.prisma.$transaction(async (tx) => {
+        await tx.studentProfile.update({
+          where: { userId: studentId },
+          data: {
+            packageTotalSessions: quota,
+            priorAttendedSessions: 0,
+            packageStartedAt: now,
+            status: 'active',
+            ...(dto.note?.trim() ? { note: renewalNote } : {}),
+          },
+        })
+        await tx.studentPriceHistory.create({
+          data: {
+            studentId,
+            packageId: profile.packageId ?? null,
+            lockedPrice,
+            packageTotalSessions: quota,
+            priorAttendedSessions: 0,
+            lockedById: actor.id,
+            reason: actor.role === 'student' ? `student_renew_private_${quota}` : `admin_renew_private_${quota}`,
+          },
+        })
+      })
+
+      let targetMonth = dto.month?.trim() || currentMonth
+      for (let i = 0; i < 12; i++) {
+        const existing = await this.prisma.tuitionStatement.findUnique({
+          where: { studentId_periodMonth: { studentId, periodMonth: targetMonth } },
+          select: { status: true },
+        })
+        if (!existing || existing.status === 'cancelled') break
+        targetMonth = this.nextMonthString(targetMonth)
+      }
+
+      await this.generateStatements(
+        { month: targetMonth, studentIds: [studentId], applyReservedCredits: true },
+        false,
+      )
+
+      const ready = await this.prisma.tuitionStatement.findUnique({
+        where: { studentId_periodMonth: { studentId, periodMonth: targetMonth } },
+        include: {
+          student: { include: { user: true, package: true } },
+          invoice: true,
+        },
+      })
+
+      return {
+        renewed: true,
+        mode: 'private' as const,
+        quota,
+        periodMonth: targetMonth,
+        statement: ready ? this.mapStatement(ready) : null,
+      }
+    }
+
+    // Học theo tháng (monthly)
+    const targetMonth = dto.month?.trim() || currentMonth
+    const existing = await this.prisma.tuitionStatement.findUnique({
+      where: { studentId_periodMonth: { studentId, periodMonth: targetMonth } },
+      include: {
+        student: { include: { user: true, package: true } },
+        invoice: true,
+      },
+    })
+
+    if (existing?.status === 'paid') {
+      throw new BadRequestException(`Học phí tháng ${targetMonth} đã được thanh toán đầy đủ`)
+    }
+
+    if (profile.status !== 'active' || dto.note?.trim()) {
+      const renewalNote = dto.note?.trim()
+        ? `${profile.note ? `${profile.note}\n` : ''}[Gia hạn tháng ${targetMonth}]: ${dto.note.trim()}`
+        : profile.note
+      await this.prisma.studentProfile.update({
+        where: { userId: studentId },
+        data: {
+          status: 'active',
+          ...(dto.note?.trim() ? { note: renewalNote } : {}),
+        },
+      })
+    }
+
+    if (!existing || existing.status === 'cancelled') {
+      await this.generateStatements(
+        { month: targetMonth, studentIds: [studentId], applyReservedCredits: true },
+        false,
+      )
+    }
+
+    const ready = await this.prisma.tuitionStatement.findUnique({
+      where: { studentId_periodMonth: { studentId, periodMonth: targetMonth } },
+      include: {
+        student: { include: { user: true, package: true } },
+        invoice: true,
+      },
+    })
+
+    if (!ready) {
+      throw new BadRequestException(
+        `Chưa có lịch học đang hoạt động trong tháng ${targetMonth} để lập bảng gia hạn. Vui lòng kiểm tra lớp học của học viên.`,
+      )
+    }
+
+    return {
+      renewed: true,
+      mode: 'monthly' as const,
+      periodMonth: targetMonth,
+      statement: this.mapStatement(ready),
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
