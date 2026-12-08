@@ -147,12 +147,14 @@ export class BookingsService implements OnModuleInit {
   /** Giải phóng booking online pending quá hạn chưa thanh toán. */
   async releaseAllExpiredBookings() {
     const cutoff = new Date(Date.now() - HOLD_DURATION_MS)
-    // Chỉ hủy booking thanh toán online timeout; cash/bank_transfer chờ nhân viên xác nhận tại quầy.
+    // Chỉ hủy booking đặt lẻ thanh toán online timeout; lịch cố định không tự hủy sau 5 phút.
     const expired = await this.prisma.booking.findMany({
       where: {
-        status:        'pending',
-        paymentMethod: { in: ['vnpay', 'momo', 'sepay'] },
-        createdAt:     { lt: cutoff },
+        status:            'pending',
+        paymentMethod:     { in: ['vnpay', 'momo', 'sepay'] },
+        createdAt:         { lt: cutoff },
+        fixedScheduleId:   null,
+        fixedOccurrenceId: null,
       },
       select: { id: true, fixedScheduleId: true },
     })

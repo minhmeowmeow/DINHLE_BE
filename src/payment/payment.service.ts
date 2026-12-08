@@ -52,7 +52,9 @@ export class PaymentService {
         invoice.booking?.status === 'pending'
       const fixedScheduleCanStillPay =
         invoice.fixedScheduleId &&
-        invoice.fixedSchedule?.status === 'pending'
+        invoice.fixedSchedule != null &&
+        invoice.fixedSchedule.status !== 'cancelled' &&
+        invoice.fixedSchedule.status !== 'completed'
       const orderCanStillPay =
         invoice.orderId &&
         invoice.order?.status === 'pending'
