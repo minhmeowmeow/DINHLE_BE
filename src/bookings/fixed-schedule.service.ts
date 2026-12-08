@@ -215,7 +215,7 @@ export class FixedScheduleService {
   // PUBLIC: CONFIRM
   // ───────────────────────────────────────────────────────────
 
-  async confirm(dto: FixedScheduleConfirmDto, userId: string) {
+  async confirm(dto: FixedScheduleConfirmDto, userId: string | null) {
     const plan = resolveFixedSchedulePlan(dto);
 
     const billable = dto.decisions.filter(
@@ -375,6 +375,7 @@ export class FixedScheduleService {
           occurrenceCount: billable.length,
           adjustmentLimit,
           adjustmentUsed: 0,
+          paymentNote: dto.paymentNote?.trim() || null,
           status: 'pending',
         },
         select: { id: true, status: true },
@@ -540,7 +541,7 @@ export class FixedScheduleService {
       customerName: string;
       customerPhone: string;
       customerEmail?: string;
-      userId: string;
+      userId: string | null;
       paymentMethod: PaymentMethod;
       timeStart: string;
       timeEnd: string;

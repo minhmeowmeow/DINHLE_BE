@@ -1,0 +1,4 @@
+ALTER TABLE "fixed_schedules"
+  ADD COLUMN IF NOT EXISTS "payment_proof_url" VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS "paid_at" TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "payment_note" VARCHAR(255);

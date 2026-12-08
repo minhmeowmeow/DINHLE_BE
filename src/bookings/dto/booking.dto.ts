@@ -2,6 +2,7 @@ import {
   IsString,
   IsNotEmpty,
   IsInt,
+  IsNumber,
   IsEnum,
   IsEmail,
   IsOptional,
@@ -496,6 +497,75 @@ export class FixedScheduleConfirmDto {
   @Max(5)
   @IsOptional()
   adjustmentLimit?: number;
+
+  /** Admin/NV chọn tài khoản khách đứng sân (null nếu khách vãng lai chưa có tài khoản) */
+  @IsString()
+  @IsOptional()
+  targetUserId?: string;
+
+  /** Admin/NV đánh dấu khách chưa có tài khoản (userId = null) */
+  @IsBoolean()
+  @IsOptional()
+  isGuestOwner?: boolean;
+
+  /** Ghi chú thanh toán / hóa đơn */
+  @IsString()
+  @IsOptional()
+  paymentNote?: string;
+}
+
+export class UpdateFixedScheduleDto {
+  @IsString()
+  @IsOptional()
+  customerName?: string;
+
+  @IsString()
+  @IsOptional()
+  customerPhone?: string;
+
+  @IsString()
+  @IsOptional()
+  customerEmail?: string;
+
+  /** Gán hoặc gỡ tài khoản đứng sân (truyền null hoặc "" để gỡ) */
+  @IsOptional()
+  userId?: string | null;
+
+  @IsInt()
+  @Min(0)
+  @Max(20)
+  @IsOptional()
+  adjustmentLimit?: number;
+
+  @IsString()
+  @IsOptional()
+  paymentMethod?: string;
+
+  @IsString()
+  @IsOptional()
+  paymentNote?: string;
+}
+
+export class UpdateFixedScheduleInvoiceDto {
+  @IsEnum(['paid', 'unpaid'] as const)
+  status: 'paid' | 'unpaid';
+
+  @IsString()
+  @IsOptional()
+  paymentMethod?: string;
+
+  @IsString()
+  @IsOptional()
+  paidAt?: string;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  totalAmount?: number;
+
+  @IsString()
+  @IsOptional()
+  paymentNote?: string;
 }
 
 // ═══════════════════════════════════════════════════════════════

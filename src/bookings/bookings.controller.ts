@@ -1,7 +1,8 @@
 import {
   Controller, Get, Post, Patch, Delete,
-  Body, Param, Query,
+  Body, Param, Query, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { BookingsService } from './bookings.service';
 import {
@@ -14,6 +15,8 @@ import {
   FixedSchedulePreviewDto,
   UpdateBookingStatusDto,
   UpdateFixedScheduleAdjustmentLimitDto,
+  UpdateFixedScheduleDto,
+  UpdateFixedScheduleInvoiceDto,
   CheckSlotDto,
 } from './dto/booking.dto';
 import { AllowBranchEmployee, Public, Roles, CurrentUser } from '../auth/decorators/index';
@@ -132,14 +135,20 @@ export class BookingsController {
     return this.bookingsService.previewFixedSchedule(dto)
   }
 
-  @Throttle({ default: { ttl: 60000, limit: 5 } })  // 5 req / 60s
+  @Throttle({ default: { ttl: 60000, limit: 15 } })
   @Post('fixed/confirm')
   async confirmFixed(
     @Body() dto: FixedScheduleConfirmDto,
     @CurrentUser() user: any,
   ) {
     await this.bookingsService.assertEmployeeCourt(user, dto.courtId)
-    return this.bookingsService.confirmFixedSchedule(dto, user.id)
+    const isStaff = user?.role === 'admin' || user?.role === 'employee'
+    const ownerUserId = isStaff
+      ? dto.isGuestOwner
+        ? null
+        : dto.targetUserId?.trim() || user.id
+      : user.id
+    return this.bookingsService.confirmFixedSchedule(dto, ownerUserId)
   }
 
   // ─────────────────────────────────────────────────────
@@ -383,6 +392,46 @@ export class BookingsController {
       body?.paymentMethod,
     )
     return { success: true, data: result, message: result.message }
+  }
+
+  @Roles('admin', 'employee')
+  @Patch('fixed/:scheduleId')
+  async updateFixedSchedule(
+    @Param('scheduleId') scheduleId: string,
+    @Body() dto: UpdateFixedScheduleDto,
+    @CurrentUser() user?: any,
+  ) {
+    await this.bookingsService.assertEmployeeSchedule(user, scheduleId)
+    const result = await this.bookingsService.updateFixedSchedule(scheduleId, dto)
+    return { success: true, data: result, message: result.message }
+  }
+
+  @Roles('admin', 'employee')
+  @Patch('fixed/:scheduleId/invoice')
+  async updateFixedScheduleInvoice(
+    @Param('scheduleId') scheduleId: string,
+    @Body() dto: UpdateFixedScheduleInvoiceDto,
+    @CurrentUser() user?: any,
+  ) {
+    await this.bookingsService.assertEmployeeSchedule(user, scheduleId)
+    const result = await this.bookingsService.updateFixedScheduleInvoice(scheduleId, dto)
+    return { success: true, data: result, message: result.message }
+  }
+
+  @Roles('admin', 'employee')
+  @Post('fixed/:scheduleId/payment-proof')
+  @UseInterceptors(
+    FileInterceptor('image', {
+      limits: { files: 1, fileSize: 5 * 1024 * 1024 },
+    }),
+  )
+  async uploadFixedSchedulePaymentProof(
+    @Param('scheduleId') scheduleId: string,
+    @UploadedFile() file?: Express.Multer.File,
+    @CurrentUser() user?: any,
+  ) {
+    await this.bookingsService.assertEmployeeSchedule(user, scheduleId)
+    return this.bookingsService.uploadFixedSchedulePaymentProof(scheduleId, file?.buffer)
   }
 
   @Patch('fixed/:scheduleId/occurrences/:occurrenceId/adjust')

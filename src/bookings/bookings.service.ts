@@ -601,7 +601,7 @@ export class BookingsService implements OnModuleInit {
    * Confirm gói cố định: tạo FixedSchedule + Occurrences + Bookings + Invoice.
    * Delegate sang FixedScheduleService.
    */
-  confirmFixedSchedule(dto: FixedScheduleConfirmDto, userId: string) {
+  confirmFixedSchedule(dto: FixedScheduleConfirmDto, userId: string | null) {
     return this.fixedScheduleService.confirm(dto, userId);
   }
 
@@ -1374,6 +1374,10 @@ export class BookingsService implements OnModuleInit {
         customerPhone: true,
         customerEmail: true,
         paymentMethod: true,
+        paymentProofUrl: true,
+        paidAt: true,
+        paymentNote: true,
+        rules: true,
         occurrenceCount: true,
         adjustmentLimit: true,
         adjustmentUsed: true,
@@ -1480,6 +1484,10 @@ export class BookingsService implements OnModuleInit {
         customerPhone: true,
         customerEmail: true,
         paymentMethod: true,
+        paymentProofUrl: true,
+        paidAt: true,
+        paymentNote: true,
+        rules: true,
         occurrenceCount: true,
         adjustmentLimit: true,
         adjustmentUsed: true,
@@ -1554,6 +1562,11 @@ export class BookingsService implements OnModuleInit {
       customerEmail: s.customerEmail,
       userId: s.user?.id || null,
       user: s.user || null,
+      paymentMethod: s.paymentMethod,
+      paymentProofUrl: s.paymentProofUrl || null,
+      paidAt: s.paidAt || null,
+      paymentNote: s.paymentNote || null,
+      rules: s.rules || null,
       occurrenceCount: s.occurrenceCount,
       adjustmentLimit: s.adjustmentLimit,
       adjustmentUsed: s.adjustmentUsed,
@@ -1616,6 +1629,10 @@ export class BookingsService implements OnModuleInit {
         customerPhone: true,
         customerEmail: true,
         paymentMethod: true,
+        paymentProofUrl: true,
+        paidAt: true,
+        paymentNote: true,
+        rules: true,
         occurrenceCount: true,
         adjustmentLimit: true,
         adjustmentUsed: true,
@@ -1713,6 +1730,10 @@ export class BookingsService implements OnModuleInit {
       userId: schedule.userId || null,
       user: schedule.user || null,
       paymentMethod: schedule.paymentMethod,
+      paymentProofUrl: schedule.paymentProofUrl || null,
+      paidAt: schedule.paidAt || null,
+      paymentNote: schedule.paymentNote || null,
+      rules: schedule.rules || null,
       occurrenceCount: schedule.occurrenceCount,
       adjustmentLimit: schedule.adjustmentLimit,
       adjustmentUsed: schedule.adjustmentUsed,
@@ -1982,6 +2003,231 @@ export class BookingsService implements OnModuleInit {
     });
 
     return { success: true, message: 'Xác nhận thanh toán lịch cố định thành công' };
+  }
+
+  async updateFixedSchedule(
+    scheduleId: string,
+    dto: {
+      customerName?: string;
+      customerPhone?: string;
+      customerEmail?: string;
+      userId?: string | null;
+      adjustmentLimit?: number;
+      paymentMethod?: string;
+      paymentNote?: string;
+    },
+  ) {
+    const existing = await this.prisma.fixedSchedule.findUnique({
+      where: { id: scheduleId },
+      include: { invoices: { orderBy: { createdAt: 'desc' }, take: 1 } },
+    });
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy gói đặt lịch cố định');
+    }
+
+    let nextUserId: string | null | undefined = undefined;
+    if (dto.userId !== undefined) {
+      const cleaned = typeof dto.userId === 'string' ? dto.userId.trim() : '';
+      if (!cleaned) {
+        nextUserId = null;
+      } else {
+        const account = await this.prisma.user.findUnique({
+          where: { id: cleaned },
+          select: { id: true },
+        });
+        if (!account) throw new NotFoundException('Không tìm thấy tài khoản đứng sân đã chọn');
+        nextUserId = account.id;
+      }
+    }
+
+    const nextName = dto.customerName !== undefined ? dto.customerName.trim() : undefined;
+    const nextPhone = dto.customerPhone !== undefined ? dto.customerPhone.trim().slice(0, 15) : undefined;
+    const nextEmail =
+      dto.customerEmail !== undefined ? dto.customerEmail.trim() || null : undefined;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.fixedSchedule.update({
+        where: { id: scheduleId },
+        data: {
+          ...(nextName !== undefined && { customerName: nextName }),
+          ...(nextPhone !== undefined && { customerPhone: nextPhone }),
+          ...(nextEmail !== undefined && { customerEmail: nextEmail }),
+          ...(nextUserId !== undefined && { userId: nextUserId }),
+          ...(dto.adjustmentLimit !== undefined && { adjustmentLimit: dto.adjustmentLimit }),
+          ...(dto.paymentMethod !== undefined && { paymentMethod: dto.paymentMethod }),
+          ...(dto.paymentNote !== undefined && { paymentNote: dto.paymentNote.trim() || null }),
+        },
+      });
+
+      if (nextUserId !== undefined || nextName !== undefined || nextPhone !== undefined || dto.paymentMethod !== undefined) {
+        await tx.booking.updateMany({
+          where: { fixedScheduleId: scheduleId },
+          data: {
+            ...(nextUserId !== undefined && { userId: nextUserId }),
+            ...(nextName !== undefined && { customerName: nextName }),
+            ...(nextPhone !== undefined && { customerPhone: nextPhone }),
+            ...(dto.paymentMethod !== undefined && { paymentMethod: dto.paymentMethod }),
+          },
+        });
+      }
+
+      if (existing.invoices[0] && (nextName !== undefined || nextPhone !== undefined || nextEmail !== undefined || dto.paymentMethod !== undefined)) {
+        await tx.invoice.update({
+          where: { id: existing.invoices[0].id },
+          data: {
+            ...(nextName !== undefined && { customerName: nextName }),
+            ...(nextPhone !== undefined && { customerPhone: nextPhone }),
+            ...(nextEmail !== undefined && { customerEmail: nextEmail }),
+            ...(dto.paymentMethod !== undefined && { paymentMethod: dto.paymentMethod }),
+          },
+        });
+      }
+    });
+
+    return { success: true, message: 'Đã cập nhật thông tin gói lịch cố định' };
+  }
+
+  async updateFixedScheduleInvoice(
+    scheduleId: string,
+    dto: {
+      status: 'paid' | 'unpaid';
+      paymentMethod?: string;
+      paidAt?: string;
+      totalAmount?: number;
+      paymentNote?: string;
+    },
+  ) {
+    const schedule = await this.prisma.fixedSchedule.findUnique({
+      where: { id: scheduleId },
+      include: {
+        invoices: { orderBy: { createdAt: 'desc' }, take: 1 },
+      },
+    });
+    if (!schedule) {
+      throw new NotFoundException('Không tìm thấy gói đặt lịch cố định');
+    }
+    const invoice = schedule.invoices[0];
+    if (!invoice) {
+      throw new NotFoundException('Không tìm thấy hóa đơn của gói lịch cố định');
+    }
+
+    const method = dto.paymentMethod || invoice.paymentMethod || schedule.paymentMethod || 'cash';
+    const nextTotal =
+      dto.totalAmount !== undefined && Number.isFinite(dto.totalAmount)
+        ? Math.max(0, Math.round(dto.totalAmount))
+        : undefined;
+    const isPaid = dto.status === 'paid';
+    const parsedPaidAt = isPaid
+      ? dto.paidAt
+        ? new Date(dto.paidAt)
+        : schedule.paidAt || new Date()
+      : null;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.invoice.update({
+        where: { id: invoice.id },
+        data: {
+          status: isPaid ? 'paid' : 'unpaid',
+          paymentMethod: method,
+          ...(nextTotal !== undefined && {
+            subtotalSnapshot: nextTotal,
+            totalSnapshot: nextTotal,
+          }),
+        },
+      });
+
+      await tx.fixedSchedule.update({
+        where: { id: schedule.id },
+        data: {
+          status: isPaid ? 'confirmed' : 'pending',
+          paymentMethod: method,
+          paidAt: parsedPaidAt,
+          ...(nextTotal !== undefined && { totalAmountSnapshot: nextTotal }),
+          ...(dto.paymentNote !== undefined && { paymentNote: dto.paymentNote.trim() || null }),
+        },
+      });
+
+      await tx.booking.updateMany({
+        where: {
+          fixedScheduleId: schedule.id,
+          status: { in: ['pending', 'confirmed'] },
+        },
+        data: {
+          status: isPaid ? 'confirmed' : 'pending',
+          paymentMethod: method,
+        },
+      });
+
+      if (isPaid) {
+        await tx.courtSlot.updateMany({
+          where: { booking: { fixedScheduleId: schedule.id } },
+          data: { status: 'booked' },
+        });
+      }
+    });
+
+    return {
+      success: true,
+      message: isPaid
+        ? 'Đã cập nhật trạng thái Đã thanh toán & hóa đơn'
+        : 'Đã chuyển hóa đơn về trạng thái Chưa thanh toán',
+    };
+  }
+
+  async uploadFixedSchedulePaymentProof(scheduleId: string, buffer?: Buffer) {
+    if (!buffer || buffer.length === 0) {
+      throw new BadRequestException('Vui lòng chọn file ảnh bill thanh toán');
+    }
+    const schedule = await this.prisma.fixedSchedule.findUnique({
+      where: { id: scheduleId },
+      select: { id: true },
+    });
+    if (!schedule) {
+      throw new NotFoundException('Không tìm thấy gói đặt lịch cố định');
+    }
+
+    let contentType = '';
+    if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+      contentType = 'image/jpeg';
+    } else if (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    ) {
+      contentType = 'image/png';
+    } else if (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+      contentType = 'image/webp';
+    } else if (
+      buffer.length >= 6 &&
+      (buffer.toString('ascii', 0, 6) === 'GIF87a' || buffer.toString('ascii', 0, 6) === 'GIF89a')
+    ) {
+      contentType = 'image/gif';
+    } else {
+      throw new BadRequestException('Chỉ hỗ trợ ảnh định dạng JPG, PNG, WebP hoặc GIF');
+    }
+
+    const { randomUUID } = await import('crypto');
+    const saved = await this.prisma.uploadedImage.create({
+      data: {
+        id: randomUUID(),
+        scope: 'fixed_schedule_bill',
+        contentType,
+        image: Uint8Array.from(buffer),
+      },
+      select: { id: true },
+    });
+    const paymentProofUrl = `/api/products/images/${saved.id}`;
+    await this.prisma.fixedSchedule.update({
+      where: { id: scheduleId },
+      data: { paymentProofUrl },
+    });
+    return { paymentProofUrl };
   }
 
   async adjustFixedOccurrence(
