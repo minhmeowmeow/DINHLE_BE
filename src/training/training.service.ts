@@ -904,52 +904,83 @@ export class TrainingService {
       }
     }
     if (filters.branchId) where.branchId = filters.branchId
+    const andFilters: Prisma.StudentProfileWhereInput[] = []
+    const currentMonth = this.currentMonthString()
+    const currentYear = Number(currentMonth.slice(0, 4))
+
     if (filters.periodMonth?.trim()) {
-      where.statements = {
-        some: {
-          periodMonth: filters.periodMonth.trim(),
-          ...(filters.tuitionStatus
-            ? {
-                totalAmount: { gt: 0 },
-                status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
-              }
-            : {
-                status: { not: 'cancelled' },
-              }),
-        },
+      const pm = filters.periodMonth.trim()
+      const stmtMatch: Prisma.TuitionStatementWhereInput = {
+        periodMonth: pm,
+        ...(filters.tuitionStatus
+          ? {
+              totalAmount: { gt: 0 },
+              status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+            }
+          : {
+              status: { not: 'cancelled' },
+            }),
+      }
+      if (!filters.tuitionStatus && /^\d{4}-\d{2}$/.test(pm) && pm >= currentMonth) {
+        const { endExclusive } = this.monthDateRange(pm)
+        andFilters.push({
+          OR: [
+            { statements: { some: stmtMatch } },
+            { status: 'active', startDate: { lt: endExclusive } },
+          ],
+        })
+      } else {
+        andFilters.push({ statements: { some: stmtMatch } })
       }
     } else if (filters.periodYear?.trim() && /^\d{4}$/.test(filters.periodYear.trim())) {
+      const yearNum = Number(filters.periodYear.trim())
       const yearPrefix = `${filters.periodYear.trim()}-`
-      where.statements = {
-        some: {
-          periodMonth: { startsWith: yearPrefix },
-          ...(filters.tuitionStatus
-            ? {
-                totalAmount: { gt: 0 },
-                status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
-              }
-            : {
-                status: { not: 'cancelled' },
-              }),
-        },
+      const stmtMatch: Prisma.TuitionStatementWhereInput = {
+        periodMonth: { startsWith: yearPrefix },
+        ...(filters.tuitionStatus
+          ? {
+              totalAmount: { gt: 0 },
+              status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+            }
+          : {
+              status: { not: 'cancelled' },
+            }),
+      }
+      if (!filters.tuitionStatus && yearNum >= currentYear) {
+        const nextYearStart = new Date(Date.UTC(yearNum + 1, 0, 1))
+        andFilters.push({
+          OR: [
+            { statements: { some: stmtMatch } },
+            { status: 'active', startDate: { lt: nextYearStart } },
+          ],
+        })
+      } else {
+        andFilters.push({ statements: { some: stmtMatch } })
       }
     } else if (filters.tuitionStatus) {
-      where.statements = {
-        some: {
-          totalAmount: { gt: 0 },
-          status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+      andFilters.push({
+        statements: {
+          some: {
+            totalAmount: { gt: 0 },
+            status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+          },
         },
-      }
+      })
     }
     if (filters.search?.trim()) {
       const q = filters.search.trim()
-      where.OR = [
-        { studentCode: { contains: q, mode: 'insensitive' } },
-        { guardianName: { contains: q, mode: 'insensitive' } },
-        { guardianPhone: { contains: q, mode: 'insensitive' } },
-        { user: { fullName: { contains: q, mode: 'insensitive' } } },
-        { user: { phone: { contains: q, mode: 'insensitive' } } },
-      ]
+      andFilters.push({
+        OR: [
+          { studentCode: { contains: q, mode: 'insensitive' } },
+          { guardianName: { contains: q, mode: 'insensitive' } },
+          { guardianPhone: { contains: q, mode: 'insensitive' } },
+          { user: { fullName: { contains: q, mode: 'insensitive' } } },
+          { user: { phone: { contains: q, mode: 'insensitive' } } },
+        ],
+      })
+    }
+    if (andFilters.length > 0) {
+      where.AND = andFilters
     }
 
     const students = await this.prisma.studentProfile.findMany({
