@@ -100,7 +100,7 @@ const billingPackageSelect = { name: true, audience: true } as const
 
 @Injectable()
 export class TrainingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   private toNumber(val: any): number {
     if (val == null) return 0
@@ -660,20 +660,20 @@ export class TrainingService {
     const currentMonthSchedule =
       trainingMode === 'monthly' && s.status === 'active'
         ? this.computeScheduledDatesForMonth(
-            currentMonth,
-            activeEnrollments.map((e: any) => ({
-              classId: e.class.id,
-              className: e.class.name,
-              classWeekdays: e.class.weekdays,
-              registeredWeekdays: e.registeredWeekdays,
-              startDate: e.startDate,
-              joinedAt: e.joinedAt,
-              leftAt: e.leftAt,
-              isActive: e.isActive,
-              cancelledDates: this.cancelledBillingDates(e.class.sessions),
-            })),
-            s.startDate,
-          )
+          currentMonth,
+          activeEnrollments.map((e: any) => ({
+            classId: e.class.id,
+            className: e.class.name,
+            classWeekdays: e.class.weekdays,
+            registeredWeekdays: e.registeredWeekdays,
+            startDate: e.startDate,
+            joinedAt: e.joinedAt,
+            leftAt: e.leftAt,
+            isActive: e.isActive,
+            cancelledDates: this.cancelledBillingDates(e.class.sessions),
+          })),
+          s.startDate,
+        )
         : null
 
     const quota = trainingMode === 'private' ? (s.packageTotalSessions ?? 10) : null
@@ -699,14 +699,14 @@ export class TrainingService {
       packageId: s.packageId ?? null,
       package: s.package
         ? {
-            id: s.package.id,
-            code: s.package.code,
-            name: s.package.name,
-            audience: s.package.audience,
-            currentPricePerSession: hidePricing ? 0 : this.toNumber(s.package.pricePerSession),
-            totalSessions: s.package.totalSessions ?? null,
-            isTrial: s.package.isTrial ?? false,
-          }
+          id: s.package.id,
+          code: s.package.code,
+          name: s.package.name,
+          audience: s.package.audience,
+          currentPricePerSession: hidePricing ? 0 : this.toNumber(s.package.pricePerSession),
+          totalSessions: s.package.totalSessions ?? null,
+          isTrial: s.package.isTrial ?? false,
+        }
         : null,
       lockedPricePerSession: hidePricing ? 0 : this.toNumber(s.lockedPricePerSession),
       priceLockedAt: s.priceLockedAt,
@@ -748,30 +748,30 @@ export class TrainingService {
       }),
       currentMonthSchedule: currentMonthSchedule
         ? {
-            month: currentMonth,
-            scheduledSessions: currentMonthSchedule.scheduledSessions,
-            scheduledDates: currentMonthSchedule.scheduledDates,
-            midMonthApplied: currentMonthSchedule.midMonthApplied,
-            effectiveStartDate: currentMonthSchedule.effectiveStartDate,
-            estimatedMonthlyTuition: hidePricing
-              ? 0
-              : currentMonthSchedule.scheduledSessions * this.toNumber(s.lockedPricePerSession),
-          }
+          month: currentMonth,
+          scheduledSessions: currentMonthSchedule.scheduledSessions,
+          scheduledDates: currentMonthSchedule.scheduledDates,
+          midMonthApplied: currentMonthSchedule.midMonthApplied,
+          effectiveStartDate: currentMonthSchedule.effectiveStartDate,
+          estimatedMonthlyTuition: hidePricing
+            ? 0
+            : currentMonthSchedule.scheduledSessions * this.toNumber(s.lockedPricePerSession),
+        }
         : null,
       pendingMakeupsCount: pendingMakeups.length,
       monthlyTuition: hidePricing
         ? []
         : (s.statements || [])
-            .filter((st: any) => st.status !== 'cancelled' && this.toNumber(st.totalAmount) > 0)
-            .map((st: any) => ({
-              id: st.id,
-              periodMonth: st.periodMonth,
-              scheduledSessions: st.scheduledSessions,
-              baseTuitionAmount: this.toNumber(st.baseTuitionAmount),
-              totalAmount: this.toNumber(st.totalAmount),
-              status: st.status === 'paid' ? ('paid' as const) : ('unpaid' as const),
-              paymentMethod: st.paymentMethod ?? null,
-            })),
+          .filter((st: any) => st.status !== 'cancelled' && this.toNumber(st.totalAmount) > 0)
+          .map((st: any) => ({
+            id: st.id,
+            periodMonth: st.periodMonth,
+            scheduledSessions: st.scheduledSessions,
+            baseTuitionAmount: this.toNumber(st.baseTuitionAmount),
+            totalAmount: this.toNumber(st.totalAmount),
+            status: st.status === 'paid' ? ('paid' as const) : ('unpaid' as const),
+            paymentMethod: st.paymentMethod ?? null,
+          })),
       createdAt: s.createdAt,
     }
   }
@@ -842,6 +842,34 @@ export class TrainingService {
     }
   }
 
+  async getTrainingPeriods() {
+    const [stmtRows, earliestStudent] = await Promise.all([
+      this.prisma.tuitionStatement.findMany({
+        where: { status: { not: 'cancelled' } },
+        select: { periodMonth: true },
+        distinct: ['periodMonth'],
+        orderBy: { periodMonth: 'asc' },
+      }),
+      this.prisma.studentProfile.findFirst({
+        select: { startDate: true },
+        orderBy: { startDate: 'asc' },
+      }),
+    ])
+    const currentMonth = this.currentMonthString()
+    const currentYear = Number(currentMonth.slice(0, 4))
+    const periods = stmtRows.map((r) => r.periodMonth).filter((m) => /^\d{4}-\d{2}$/.test(m))
+    const periodYears = periods.map((m) => Number(m.slice(0, 4)))
+    const studentMinYear = earliestStudent?.startDate
+      ? earliestStudent.startDate.getUTCFullYear()
+      : currentYear
+    const minYear = Math.min(currentYear, studentMinYear, ...(periodYears.length ? periodYears : [currentYear]))
+    const maxYear = Math.max(currentYear, ...(periodYears.length ? periodYears : [currentYear]))
+    const years: number[] = []
+    for (let y = minYear; y <= maxYear; y++) years.push(y)
+    const latestPeriod = periods.length > 0 ? periods[periods.length - 1] : currentMonth
+    return { periods, years, latestPeriod, currentMonth }
+  }
+
   async listStudents(
     filters: {
       trainingMode?: 'monthly' | 'private'
@@ -852,6 +880,7 @@ export class TrainingService {
       branchId?: number
       status?: string
       periodMonth?: string
+      periodYear?: string
       tuitionStatus?: 'paid' | 'unpaid'
       search?: string
     },
@@ -879,13 +908,29 @@ export class TrainingService {
       where.statements = {
         some: {
           periodMonth: filters.periodMonth.trim(),
-          totalAmount: { gt: 0 },
-          status:
-            filters.tuitionStatus === 'paid'
-              ? 'paid'
-              : filters.tuitionStatus === 'unpaid'
-                ? 'issued'
-                : { not: 'cancelled' },
+          ...(filters.tuitionStatus
+            ? {
+                totalAmount: { gt: 0 },
+                status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+              }
+            : {
+                status: { not: 'cancelled' },
+              }),
+        },
+      }
+    } else if (filters.periodYear?.trim() && /^\d{4}$/.test(filters.periodYear.trim())) {
+      const yearPrefix = `${filters.periodYear.trim()}-`
+      where.statements = {
+        some: {
+          periodMonth: { startsWith: yearPrefix },
+          ...(filters.tuitionStatus
+            ? {
+                totalAmount: { gt: 0 },
+                status: filters.tuitionStatus === 'paid' ? 'paid' : 'issued',
+              }
+            : {
+                status: { not: 'cancelled' },
+              }),
         },
       }
     } else if (filters.tuitionStatus) {
@@ -986,15 +1031,15 @@ export class TrainingService {
       priceHistory: hidePricing
         ? []
         : profile.priceHistory.map((ph) => ({
-            id: ph.id,
-            packageId: ph.packageId ?? null,
-            lockedPrice: this.toNumber(ph.lockedPrice),
-            packageTotalSessions: ph.packageTotalSessions ?? null,
-            priorAttendedSessions: ph.priorAttendedSessions ?? 0,
-            reason: ph.reason,
-            lockedAt: ph.lockedAt,
-            lockedBy: ph.lockedBy,
-          })),
+          id: ph.id,
+          packageId: ph.packageId ?? null,
+          lockedPrice: this.toNumber(ph.lockedPrice),
+          packageTotalSessions: ph.packageTotalSessions ?? null,
+          priorAttendedSessions: ph.priorAttendedSessions ?? 0,
+          reason: ph.reason,
+          lockedAt: ph.lockedAt,
+          lockedBy: ph.lockedBy,
+        })),
       attendances: profile.attendances.map((a) => ({
         id: a.id,
         sessionId: a.sessionId,
@@ -1854,8 +1899,8 @@ export class TrainingService {
             : isFinalized ? 'finalized' : isOpen ? 'in_progress' : 'not_opened'
           const attendedCount = sess
             ? sess.attendances.filter(
-                (a) => a.status === 'present' || a.status === 'late',
-              ).length
+              (a) => a.status === 'present' || a.status === 'late',
+            ).length
             : 0
 
           return {
@@ -1927,21 +1972,21 @@ export class TrainingService {
       packageId: c.packageId ?? null,
       package: c.package
         ? {
-            id: c.package.id,
-            code: c.package.code,
-            name: c.package.name,
-            audience: c.package.audience,
-            pricePerSession: hidePricing ? 0 : this.toNumber(c.package.pricePerSession),
-          }
+          id: c.package.id,
+          code: c.package.code,
+          name: c.package.name,
+          audience: c.package.audience,
+          pricePerSession: hidePricing ? 0 : this.toNumber(c.package.pricePerSession),
+        }
         : null,
       coachId: c.coachId,
       coach: c.coach
         ? {
-            id: c.coach.id,
-            username: c.coach.username,
-            fullName: c.coach.fullName,
-            phone: c.coach.phone,
-          }
+          id: c.coach.id,
+          username: c.coach.username,
+          fullName: c.coach.fullName,
+          phone: c.coach.phone,
+        }
         : null,
       coachIds:
         Array.isArray(c.classCoaches) && c.classCoaches.length > 0
@@ -1952,22 +1997,22 @@ export class TrainingService {
       coaches:
         Array.isArray(c.classCoaches) && c.classCoaches.length > 0
           ? c.classCoaches
-              .filter((cc: any) => cc.coach)
-              .map((cc: any) => ({
-                id: cc.coach.id,
-                username: cc.coach.username,
-                fullName: cc.coach.fullName,
-                phone: cc.coach.phone,
-              }))
+            .filter((cc: any) => cc.coach)
+            .map((cc: any) => ({
+              id: cc.coach.id,
+              username: cc.coach.username,
+              fullName: cc.coach.fullName,
+              phone: cc.coach.phone,
+            }))
           : c.coach
             ? [
-                {
-                  id: c.coach.id,
-                  username: c.coach.username,
-                  fullName: c.coach.fullName,
-                  phone: c.coach.phone,
-                },
-              ]
+              {
+                id: c.coach.id,
+                username: c.coach.username,
+                fullName: c.coach.fullName,
+                phone: c.coach.phone,
+              },
+            ]
             : [],
       branchId: c.branchId,
       branch: c.branch ? { id: c.branch.id, name: c.branch.name, code: c.branch.code } : null,
@@ -1982,11 +2027,11 @@ export class TrainingService {
       courts:
         Array.isArray(c.classCourts) && c.classCourts.length > 0
           ? c.classCourts
-              .filter((cc: any) => cc.court)
-              .map((cc: any) => ({
-                id: cc.court.id,
-                name: cc.court.name,
-              }))
+            .filter((cc: any) => cc.court)
+            .map((cc: any) => ({
+              id: cc.court.id,
+              name: cc.court.name,
+            }))
           : c.court
             ? [{ id: c.court.id, name: c.court.name }]
             : [],
@@ -2217,13 +2262,13 @@ export class TrainingService {
       gate,
       existingSession: existingSession && coachAssigned && (gate.canOpen || !existingSession.overridesRecurring)
         ? {
-            id: existingSession.id,
-            status: existingSession.status,
-            isFinalized: Boolean(
-              existingSession.finalizedAt || existingSession.status === 'completed',
-            ),
-            finalizedAt: existingSession.finalizedAt,
-          }
+          id: existingSession.id,
+          status: existingSession.status,
+          isFinalized: Boolean(
+            existingSession.finalizedAt || existingSession.status === 'completed',
+          ),
+          finalizedAt: existingSession.finalizedAt,
+        }
         : null,
       leaveRequests: leaveRequests.map((lr) => this.mapLeaveRequest(lr)),
     }
@@ -2253,9 +2298,9 @@ export class TrainingService {
     const sourceDate = dto.originalDate ? this.parseDateOnly(dto.originalDate) : targetDate
     const cls = classId !== undefined && targetDate
       ? await this.prisma.trainingClass.findUnique({
-          where: { id: classId },
-          include: { classCoaches: { select: { coachId: true } } },
-        })
+        where: { id: classId },
+        include: { classCoaches: { select: { coachId: true } } },
+      })
       : null
     const session = cls && sourceDate && !dto.makeupForSessionId
       ? await this.findSessionToReschedule(this.prisma, cls, sourceDate)
@@ -2849,12 +2894,12 @@ export class TrainingService {
       const courtsProvided = dto.courtIds !== undefined || dto.courtId !== undefined
       const nextCourtIds = courtsProvided
         ? Array.from(
-            new Set(
-              [...(dto.courtIds ?? []), ...(dto.courtId ? [dto.courtId] : [])].filter(
-                (id) => Number.isInteger(id) && id > 0,
-              ),
+          new Set(
+            [...(dto.courtIds ?? []), ...(dto.courtId ? [dto.courtId] : [])].filter(
+              (id) => Number.isInteger(id) && id > 0,
             ),
-          )
+          ),
+        )
         : existingCourtIds
       const courtId = nextCourtIds[0] ?? null
       const classType = dto.classType ?? existing.classType
@@ -2881,8 +2926,8 @@ export class TrainingService {
       const coachesProvided = dto.coachIds !== undefined || dto.coachId !== undefined
       const nextCoachIds = coachesProvided
         ? Array.from(
-            new Set([...(dto.coachIds ?? []), ...(dto.coachId ? [dto.coachId] : [])].filter(Boolean)),
-          )
+          new Set([...(dto.coachIds ?? []), ...(dto.coachId ? [dto.coachId] : [])].filter(Boolean)),
+        )
         : existingCoachIds
       if (coachesProvided) {
         if (nextCoachIds.length === 0) {
@@ -3247,8 +3292,8 @@ export class TrainingService {
       const extraRevenue = hidePricing
         ? 0
         : s.attendances
-            .filter((a) => a.isExtra)
-            .reduce((sum, a) => sum + this.toNumber(a.amount), 0)
+          .filter((a) => a.isExtra)
+          .reduce((sum, a) => sum + this.toNumber(a.amount), 0)
 
       return {
         id: s.id,
@@ -3447,11 +3492,11 @@ export class TrainingService {
       const privateAttended =
         classType === 'private'
           ? e.student.attendances.filter(
-              (a) =>
-                !a.isExtra &&
-                (a.status === 'present' || a.status === 'late') &&
-                a.session.status !== 'cancelled',
-            ).length + (e.student.priorAttendedSessions ?? 0)
+            (a) =>
+              !a.isExtra &&
+              (a.status === 'present' || a.status === 'late') &&
+              a.session.status !== 'cancelled',
+          ).length + (e.student.priorAttendedSessions ?? 0)
           : 0
       const privateQuota =
         classType === 'private' ? (e.student.packageTotalSessions ?? 10) : null
@@ -3521,10 +3566,10 @@ export class TrainingService {
         makeupForId: att.makeupForId,
         makeupForInfo: att.makeupFor
           ? {
-              id: att.makeupFor.id,
-              missedDate: att.makeupFor.session.sessionDate.toISOString().slice(0, 10),
-              missedClassName: att.makeupFor.session.class.name,
-            }
+            id: att.makeupFor.id,
+            missedDate: att.makeupFor.session.sessionDate.toISOString().slice(0, 10),
+            missedClassName: att.makeupFor.session.class.name,
+          }
           : null,
         isExtra: att.isExtra,
         extraFeePaid: att.extraFeePaid,
@@ -4347,6 +4392,8 @@ export class TrainingService {
       tuitionCreditApplied: this.toNumber(st.tuitionCreditApplied),
       cancelledSessionsAfterPayment: st.cancelledSessionsAfterPayment ?? 0,
       baseTuitionAmount: this.toNumber(st.baseTuitionAmount ?? st.totalAmount),
+      carryoverAmount: this.toNumber(st.carryoverAmount),
+      carriedOverToMonth: st.carriedOverToMonth ?? null,
       unitPriceSnapshot: this.toNumber(st.unitPriceSnapshot),
       totalAmount: this.toNumber(st.totalAmount),
       status: st.status,
@@ -4358,11 +4405,11 @@ export class TrainingService {
       hasReceipt: Boolean(st.receipt),
       invoice: st.invoice
         ? {
-            id: st.invoice.id,
-            code: st.invoice.code,
-            status: st.invoice.status,
-            totalSnapshot: this.toNumber(st.invoice.totalSnapshot),
-          }
+          id: st.invoice.id,
+          code: st.invoice.code,
+          status: st.invoice.status,
+          totalSnapshot: this.toNumber(st.invoice.totalSnapshot),
+        }
         : null,
     }
   }
@@ -4477,31 +4524,336 @@ export class TrainingService {
     }
   }
 
-  async getDecemberBillingRolloverStatus() {
+  async getDecemberBillingRolloverStatus(fromMonth = '2026-11') {
+    const sourceMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth) ? fromMonth : '2026-11'
+    const targetMonth = this.nextMonthString(sourceMonth)
     const outstanding = await this.prisma.tuitionStatement.aggregate({
       where: {
-        periodMonth: '2026-11',
+        periodMonth: sourceMonth,
         totalAmount: { gt: 0 },
         status: { notIn: ['paid', 'cancelled'] },
+        carriedOverToMonth: null,
       },
       _count: { _all: true },
       _sum: { totalAmount: true },
     })
 
     return {
+      fromMonth: sourceMonth,
+      toMonth: targetMonth,
       unpaidCount: outstanding._count._all,
       unpaidAmount: Number(outstanding._sum.totalAmount ?? 0),
     }
   }
 
-  async confirmDecemberBillingRollover() {
-    const { unpaidCount } = await this.getDecemberBillingRolloverStatus()
-    if (unpaidCount > 0) {
-      throw new ConflictException(
-        `Còn ${unpaidCount} học viên chưa thanh toán học phí tháng 11. Vui lòng hoàn tất thanh toán để chuyển sang tháng 12.`,
-      )
+  async confirmDecemberBillingRollover(
+    fromMonth = '2026-11',
+    toMonth?: string,
+    applyReservedCredits = true,
+  ) {
+    const sourceMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth) ? fromMonth : '2026-11'
+    const targetMonth =
+      toMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(toMonth)
+        ? toMonth
+        : this.nextMonthString(sourceMonth)
+
+    const { start, endExclusive } = this.monthDateRange(targetMonth)
+
+    const students = await this.prisma.studentProfile.findMany({
+      where: {
+        OR: [
+          { status: 'active', startDate: { lt: endExclusive } },
+          {
+            status: 'active',
+            statements: {
+              some: { periodMonth: sourceMonth, status: { not: 'cancelled' } },
+            },
+          },
+          {
+            statements: {
+              some: {
+                periodMonth: sourceMonth,
+                status: { notIn: ['paid', 'cancelled'] },
+                totalAmount: { gt: 0 },
+                carriedOverToMonth: null,
+              },
+            },
+          },
+        ],
+      },
+      include: {
+        user: { select: { fullName: true, phone: true, email: true } },
+        package: { select: billingPackageSelect },
+        enrollments: { select: billingEnrollmentSelect(start, endExclusive) },
+        attendances: {
+          where: { session: { sessionDate: { gte: start, lt: endExclusive }, status: { not: 'cancelled' } } },
+          select: billingAttendanceSelect,
+        },
+        statements: {
+          where: { periodMonth: { in: [sourceMonth, targetMonth] } },
+          include: { invoice: { select: billingInvoiceSelect } },
+        },
+        branch: { select: { code: true, name: true } },
+      },
+      orderBy: { studentCode: 'asc' },
+    })
+
+    const codePrefix = `BKHP-${targetMonth.replace('-', '')}-`
+    let rolledOverCount = 0
+    let carriedOverDebtCount = 0
+    let carriedOverDebtAmount = 0
+
+    for (const s of students) {
+      const result = await this.prisma.$transaction(async (tx) => {
+        await this.lockTuitionMonth(tx, targetMonth)
+        await tx.$queryRaw`SELECT user_id FROM student_profiles WHERE user_id = ${s.userId}::uuid FOR NO KEY UPDATE`
+
+        const relevant = await tx.studentProfile.findUnique({
+          where: { userId: s.userId },
+          select: {
+            tuitionCredit: true,
+            reservedCredits: true,
+            enrollments: { select: billingEnrollmentSelect(start, endExclusive) },
+            attendances: {
+              where: { session: { sessionDate: { gte: start, lt: endExclusive }, status: { not: 'cancelled' } } },
+              select: billingAttendanceSelect,
+            },
+            statements: {
+              where: { periodMonth: { in: [sourceMonth, targetMonth] } },
+              include: { invoice: { select: billingInvoiceSelect } },
+            },
+          },
+        })
+        const snapshot = { ...s, ...relevant }
+        const prevSt = snapshot.statements.find((st) => st.periodMonth === sourceMonth) ?? null
+        const targetSt = snapshot.statements.find((st) => st.periodMonth === targetMonth) ?? null
+
+        const prevUnpaid =
+          prevSt &&
+          prevSt.status !== 'paid' &&
+          prevSt.status !== 'cancelled' &&
+          !prevSt.carriedOverToMonth &&
+          this.toNumber(prevSt.totalAmount) > 0
+            ? prevSt
+            : null
+
+        const carryoverAmount = prevUnpaid ? this.toNumber(prevUnpaid.totalAmount) : 0
+
+        // Case 1: Target month statement already exists (non-cancelled)
+        if (targetSt && targetSt.status !== 'cancelled') {
+          if (carryoverAmount > 0 && targetSt.status !== 'paid') {
+            const newCarryover = this.toNumber(targetSt.carryoverAmount) + carryoverAmount
+            const newTotal = this.toNumber(targetSt.totalAmount) + carryoverAmount
+            const debtNote = `Cộng dồn nợ kỳ ${sourceMonth}: ${carryoverAmount.toLocaleString('vi-VN')}đ`
+            await tx.tuitionStatement.update({
+              where: { id: targetSt.id },
+              data: {
+                carryoverAmount: newCarryover,
+                totalAmount: newTotal,
+                note: targetSt.note ? `${targetSt.note} | ${debtNote}` : debtNote,
+              },
+            })
+            if (targetSt.invoice && targetSt.invoice.status === 'unpaid') {
+              await tx.invoice.update({
+                where: { id: targetSt.invoice.id },
+                data: {
+                  subtotalSnapshot: newTotal,
+                  totalSnapshot: newTotal,
+                },
+              })
+              await tx.invoiceItem.create({
+                data: {
+                  invoiceId: targetSt.invoice.id,
+                  description: `Nợ học phí kỳ ${sourceMonth} chuyển sang`,
+                  quantity: 1,
+                  unitPriceSnapshot: carryoverAmount,
+                  lineTotalSnapshot: carryoverAmount,
+                },
+              })
+            }
+            if (prevUnpaid) {
+              await tx.tuitionStatement.update({
+                where: { id: prevUnpaid.id },
+                data: {
+                  carriedOverToMonth: targetMonth,
+                  note: prevUnpaid.note
+                    ? `${prevUnpaid.note} | Đã cộng dồn sang ${targetMonth}`
+                    : `Đã cộng dồn sang ${targetMonth}`,
+                },
+              })
+            }
+            return { rolled: true, carried: carryoverAmount }
+          }
+          return { rolled: false, carried: 0 }
+        }
+
+        // Case 2: Create/re-issue target month statement
+        const calc = this.buildStudentMonthCalculation(snapshot, targetMonth, applyReservedCredits)
+        const totalAmount = calc.estimatedTotal + carryoverAmount
+        const unitPrice = calc.unitPrice
+        const status: 'issued' | 'paid' =
+          totalAmount === 0 && calc.scheduledSessions > 0 ? 'paid' : 'issued'
+        const paidAt = status === 'paid' ? new Date() : null
+
+        if (calc.reservedDeductedCount > 0 || calc.tuitionCreditApplied > 0) {
+          await tx.studentProfile.update({
+            where: {
+              userId: s.userId,
+              ...(calc.reservedDeductedCount > 0 && { reservedCredits: { gte: calc.reservedDeductedCount } }),
+              ...(calc.tuitionCreditApplied > 0 && { tuitionCredit: { gte: calc.tuitionCreditApplied } }),
+            },
+            data: {
+              ...(calc.reservedDeductedCount > 0 && { reservedCredits: { decrement: calc.reservedDeductedCount } }),
+              ...(calc.tuitionCreditApplied > 0 && { tuitionCredit: { decrement: calc.tuitionCreditApplied } }),
+            },
+          })
+        }
+
+        const studentStatementCode = `${codePrefix}${s.studentCode}`
+        const stCode =
+          studentStatementCode.length <= 30
+            ? studentStatementCode
+            : `${codePrefix}${randomBytes(9).toString('hex')}`
+
+        const debtNote =
+          carryoverAmount > 0
+            ? `Cộng dồn nợ kỳ ${sourceMonth}: ${carryoverAmount.toLocaleString('vi-VN')}đ`
+            : null
+
+        const statementData = {
+          billingType: calc.mode,
+          scheduledSessions: calc.scheduledSessions,
+          scheduledDates: calc.scheduledDates,
+          attendedCount: calc.attendedCount,
+          makeupCount: calc.makeupCount,
+          absentCount: calc.absentCount,
+          extraSessionsCount: calc.extraSessionsCount,
+          extraSessionsAmount: calc.extraSessionsAmount,
+          reservedDeductedCount: calc.reservedDeductedCount,
+          tuitionCreditApplied: calc.tuitionCreditApplied,
+          cancelledSessionsAfterPayment: 0,
+          baseTuitionAmount: calc.baseTuitionAmount,
+          carryoverAmount,
+          unitPriceSnapshot: unitPrice,
+          totalAmount,
+          status,
+          paidAt,
+          note: debtNote,
+        } satisfies Prisma.TuitionStatementUpdateInput
+
+        const statement = targetSt
+          ? await tx.tuitionStatement.update({
+              where: { id: targetSt.id, status: 'cancelled' },
+              data: {
+                ...statementData,
+                issuedAt: new Date(),
+              },
+            })
+          : await tx.tuitionStatement.create({
+              data: {
+                code: stCode,
+                studentId: s.userId,
+                periodMonth: targetMonth,
+                ...statementData,
+              },
+            })
+
+        if (snapshot.attendances.length > 0) {
+          await tx.attendance.updateMany({
+            where: { id: { in: snapshot.attendances.map((a) => a.id) } },
+            data: { statementId: statement.id },
+          })
+        }
+
+        if (totalAmount > 0) {
+          const customerPhone = (s.guardianPhone || s.user.phone || '0900000000').slice(0, 15)
+          const itemDesc =
+            calc.mode === 'private'
+              ? `Học phí gói lớp riêng ${calc.scheduledSessions} buổi - ${s.studentCode}`
+              : `Học phí tháng ${targetMonth} - ${s.studentCode} (${calc.scheduledSessions} buổi theo lịch${calc.reservedDeductedCount > 0 ? `, trừ ${calc.reservedDeductedCount} buổi bảo lưu` : ''}${calc.extraUnpaidCount > 0 ? `, +${calc.extraUnpaidCount} buổi phát sinh` : ''}${carryoverAmount > 0 ? `, +nợ kỳ ${sourceMonth}` : ''})`
+          const itemQty = Math.max(
+            1,
+            calc.scheduledSessions - calc.reservedDeductedCount + calc.extraUnpaidCount,
+          )
+
+          if (targetSt?.invoice) {
+            await tx.invoice.update({
+              where: { id: targetSt.invoice.id },
+              data: {
+                subtotalSnapshot: totalAmount,
+                totalSnapshot: totalAmount,
+                status: 'unpaid',
+                customerName: s.user.fullName,
+                customerPhone,
+              },
+            })
+            await tx.invoiceItem.deleteMany({ where: { invoiceId: targetSt.invoice.id } })
+            await tx.invoiceItem.create({
+              data: {
+                invoiceId: targetSt.invoice.id,
+                description: itemDesc,
+                quantity: itemQty,
+                unitPriceSnapshot: unitPrice,
+                lineTotalSnapshot: totalAmount,
+              },
+            })
+          } else {
+            const invoiceCode = await this.generateInvoiceCode(tx)
+            await tx.invoice.create({
+              data: {
+                code: invoiceCode,
+                tuitionStatementId: statement.id,
+                customerName: s.user.fullName,
+                customerPhone,
+                customerEmail: s.user.email,
+                subtotalSnapshot: totalAmount,
+                totalSnapshot: totalAmount,
+                paymentMethod: 'sepay',
+                status: 'unpaid',
+                items: {
+                  create: [
+                    {
+                      description: itemDesc,
+                      quantity: itemQty,
+                      unitPriceSnapshot: unitPrice,
+                      lineTotalSnapshot: totalAmount,
+                    },
+                  ],
+                },
+              },
+            })
+          }
+        }
+
+        if (prevUnpaid) {
+          await tx.tuitionStatement.update({
+            where: { id: prevUnpaid.id },
+            data: {
+              carriedOverToMonth: targetMonth,
+              note: prevUnpaid.note
+                ? `${prevUnpaid.note} | Đã cộng dồn sang ${targetMonth}`
+                : `Đã cộng dồn sang ${targetMonth}`,
+            },
+          })
+        }
+
+        return { rolled: true, carried: carryoverAmount }
+      })
+
+      if (result.rolled) rolledOverCount += 1
+      if (result.carried > 0) {
+        carriedOverDebtCount += 1
+        carriedOverDebtAmount += result.carried
+      }
     }
-    return { month: '2026-12' }
+
+    return {
+      fromMonth: sourceMonth,
+      month: targetMonth,
+      rolledOverCount,
+      carriedOverDebtCount,
+      carriedOverDebtAmount,
+    }
   }
 
   async previewMonthlyBilling(month: string, tableOnly = false) {
@@ -4515,14 +4867,14 @@ export class TrainingService {
     const students = await this.prisma.studentProfile.findMany({
       where: useActualStatementsOnly
         ? {
-            statements: {
-              some: actualStatement,
-            },
-          }
-        : {
-            status: 'active',
-            startDate: { lt: endExclusive },
+          statements: {
+            some: actualStatement,
           },
+        }
+        : {
+          status: 'active',
+          startDate: { lt: endExclusive },
+        },
       include: {
         user: { select: { fullName: true } },
         package: { select: billingPackageSelect },
@@ -4754,21 +5106,21 @@ export class TrainingService {
 
         const statement = current
           ? await tx.tuitionStatement.update({
-              where: { id: current.id, status: 'cancelled' },
-              data: {
-                ...statementData,
-                issuedAt: new Date(),
-                note: null,
-              },
-            })
+            where: { id: current.id, status: 'cancelled' },
+            data: {
+              ...statementData,
+              issuedAt: new Date(),
+              note: null,
+            },
+          })
           : await tx.tuitionStatement.create({
-              data: {
-                code: stCode,
-                studentId: s.userId,
-                periodMonth: dto.month,
-                ...statementData,
-              },
-            })
+            data: {
+              code: stCode,
+              studentId: s.userId,
+              periodMonth: dto.month,
+              ...statementData,
+            },
+          })
 
         if (snapshot.attendances.length > 0) {
           await tx.attendance.updateMany({
@@ -4913,6 +5265,35 @@ export class TrainingService {
         where: { statementId, isExtra: true },
         data: { extraFeePaid: true },
       })
+
+      // Also mark any prior statements whose balance was carried over into this statement as settled
+      const carriedStatements = await tx.tuitionStatement.findMany({
+        where: {
+          studentId: st.studentId,
+          carriedOverToMonth: st.periodMonth,
+          status: 'issued',
+        },
+        select: { id: true, note: true, invoice: { select: { id: true, status: true } } },
+      })
+      for (const prev of carriedStatements) {
+        await tx.tuitionStatement.update({
+          where: { id: prev.id },
+          data: {
+            status: 'paid',
+            paidAt: dto.paidAt ? new Date(dto.paidAt) : new Date(),
+            paymentMethod: method,
+            note: prev.note
+              ? `${prev.note} | Đã thanh toán gộp trong kỳ ${st.periodMonth}`
+              : `Đã thanh toán gộp trong kỳ ${st.periodMonth}`,
+          },
+        })
+        if (prev.invoice && prev.invoice.status === 'unpaid') {
+          await tx.invoice.update({
+            where: { id: prev.invoice.id },
+            data: { status: 'paid', paymentMethod: method },
+          })
+        }
+      }
 
       return res
     })

@@ -88,6 +88,13 @@ export class TrainingController {
     return this.trainingService.deletePackage(id)
   }
 
+  // ── Periods (Dynamic Years & Months from Data) ────────────────────────────
+  @Get('periods')
+  @Roles('admin', 'coach')
+  getTrainingPeriods() {
+    return this.trainingService.getTrainingPeriods()
+  }
+
   // ── Students ───────────────────────────────────────────────────────────────
   @Get('students')
   @Roles('admin', 'coach')
@@ -99,6 +106,7 @@ export class TrainingController {
     @Query('branchId') branchId: string | undefined,
     @Query('status') status: string | undefined,
     @Query('periodMonth') periodMonth: string | undefined,
+    @Query('periodYear') periodYear: string | undefined,
     @Query('tuitionStatus') tuitionStatus: 'paid' | 'unpaid' | undefined,
     @Query('search') search: string | undefined,
     @CurrentUser() user: any,
@@ -113,6 +121,7 @@ export class TrainingController {
         branchId: branchId ? Number(branchId) : undefined,
         status,
         periodMonth,
+        periodYear,
         tuitionStatus,
         search,
         isGaChien: isGaChien === undefined ? undefined : isGaChien === 'true',
@@ -449,20 +458,25 @@ export class TrainingController {
 
   @Get('billing/december-rollover')
   @Roles('admin')
-  getDecemberBillingRolloverStatus() {
-    return this.trainingService.getDecemberBillingRolloverStatus()
+  getDecemberBillingRolloverStatus(@Query('fromMonth') fromMonth?: string) {
+    return this.trainingService.getDecemberBillingRolloverStatus(fromMonth)
   }
 
   @Post('billing/december-rollover')
   @Roles('admin')
-  confirmDecemberBillingRollover() {
-    return this.trainingService.confirmDecemberBillingRollover()
+  confirmDecemberBillingRollover(
+    @Body() body?: { fromMonth?: string; toMonth?: string; applyReservedCredits?: boolean },
+  ) {
+    return this.trainingService.confirmDecemberBillingRollover(
+      body?.fromMonth,
+      body?.toMonth,
+      body?.applyReservedCredits,
+    )
   }
 
   @Post('statements/generate')
   @Roles('admin')
   async generateStatements(@Body() dto: GenerateStatementsDto, @Query('view') view?: string) {
-    if (dto.month === '2026-12') await this.trainingService.confirmDecemberBillingRollover()
     return this.trainingService.generateStatements(dto, view !== 'count')
   }
 

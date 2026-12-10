@@ -1602,6 +1602,8 @@ model TuitionStatement {
   tuitionCreditApplied  Decimal        @default(0) @map("tuition_credit_applied") @db.Decimal(12, 0)
   cancelledSessionsAfterPayment Int    @default(0) @map("cancelled_sessions_after_payment")
   baseTuitionAmount     Decimal        @default(0) @map("base_tuition_amount") @db.Decimal(12, 0)
+  carryoverAmount       Decimal        @default(0) @map("carryover_amount") @db.Decimal(12, 0)
+  carriedOverToMonth    String?        @map("carried_over_to_month") @db.VarChar(7)
   unitPriceSnapshot     Decimal        @map("unit_price_snapshot") @db.Decimal(12, 0)
   totalAmount           Decimal        @map("total_amount") @db.Decimal(12, 0)
   status                TuitionStatus  @default(issued)
