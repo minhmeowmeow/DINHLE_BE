@@ -4563,7 +4563,6 @@ export class TrainingService {
         periodMonth: sourceMonth,
         totalAmount: { gt: 0 },
         status: { notIn: ['paid', 'cancelled'] },
-        carriedOverToMonth: null,
       },
       _count: { _all: true },
       _sum: { totalAmount: true },
@@ -4592,22 +4591,12 @@ export class TrainingService {
 
     const students = await this.prisma.studentProfile.findMany({
       where: {
+        status: 'active',
         OR: [
-          { status: 'active', startDate: { lt: endExclusive } },
+          { startDate: { lt: endExclusive } },
           {
-            status: 'active',
             statements: {
               some: { periodMonth: sourceMonth, status: { not: 'cancelled' } },
-            },
-          },
-          {
-            statements: {
-              some: {
-                periodMonth: sourceMonth,
-                status: { notIn: ['paid', 'cancelled'] },
-                totalAmount: { gt: 0 },
-                carriedOverToMonth: null,
-              },
             },
           },
         ],
@@ -4621,7 +4610,7 @@ export class TrainingService {
           select: billingAttendanceSelect,
         },
         statements: {
-          where: { periodMonth: { in: [sourceMonth, targetMonth] } },
+          where: { periodMonth: targetMonth },
           include: { invoice: { select: billingInvoiceSelect } },
         },
         branch: { select: { code: true, name: true } },
@@ -4631,8 +4620,6 @@ export class TrainingService {
 
     const codePrefix = `BKHP-${targetMonth.replace('-', '')}-`
     let rolledOverCount = 0
-    let carriedOverDebtCount = 0
-    let carriedOverDebtAmount = 0
 
     for (const s of students) {
       const result = await this.prisma.$transaction(async (tx) => {
@@ -4650,77 +4637,22 @@ export class TrainingService {
               select: billingAttendanceSelect,
             },
             statements: {
-              where: { periodMonth: { in: [sourceMonth, targetMonth] } },
+              where: { periodMonth: targetMonth },
               include: { invoice: { select: billingInvoiceSelect } },
             },
           },
         })
         const snapshot = { ...s, ...relevant }
-        const prevSt = snapshot.statements.find((st) => st.periodMonth === sourceMonth) ?? null
-        const targetSt = snapshot.statements.find((st) => st.periodMonth === targetMonth) ?? null
+        const targetSt = snapshot.statements[0] ?? null
 
-        const prevUnpaid =
-          prevSt &&
-          prevSt.status !== 'paid' &&
-          prevSt.status !== 'cancelled' &&
-          !prevSt.carriedOverToMonth &&
-          this.toNumber(prevSt.totalAmount) > 0
-            ? prevSt
-            : null
-
-        const carryoverAmount = prevUnpaid ? this.toNumber(prevUnpaid.totalAmount) : 0
-
-        // Case 1: Target month statement already exists (non-cancelled)
+        // Already has an active statement for targetMonth -> skip
         if (targetSt && targetSt.status !== 'cancelled') {
-          if (carryoverAmount > 0 && targetSt.status !== 'paid') {
-            const newCarryover = this.toNumber(targetSt.carryoverAmount) + carryoverAmount
-            const newTotal = this.toNumber(targetSt.totalAmount) + carryoverAmount
-            const debtNote = `Cộng dồn nợ kỳ ${sourceMonth}: ${carryoverAmount.toLocaleString('vi-VN')}đ`
-            await tx.tuitionStatement.update({
-              where: { id: targetSt.id },
-              data: {
-                carryoverAmount: newCarryover,
-                totalAmount: newTotal,
-                note: targetSt.note ? `${targetSt.note} | ${debtNote}` : debtNote,
-              },
-            })
-            if (targetSt.invoice && targetSt.invoice.status === 'unpaid') {
-              await tx.invoice.update({
-                where: { id: targetSt.invoice.id },
-                data: {
-                  subtotalSnapshot: newTotal,
-                  totalSnapshot: newTotal,
-                },
-              })
-              await tx.invoiceItem.create({
-                data: {
-                  invoiceId: targetSt.invoice.id,
-                  description: `Nợ học phí kỳ ${sourceMonth} chuyển sang`,
-                  quantity: 1,
-                  unitPriceSnapshot: carryoverAmount,
-                  lineTotalSnapshot: carryoverAmount,
-                },
-              })
-            }
-            if (prevUnpaid) {
-              await tx.tuitionStatement.update({
-                where: { id: prevUnpaid.id },
-                data: {
-                  carriedOverToMonth: targetMonth,
-                  note: prevUnpaid.note
-                    ? `${prevUnpaid.note} | Đã cộng dồn sang ${targetMonth}`
-                    : `Đã cộng dồn sang ${targetMonth}`,
-                },
-              })
-            }
-            return { rolled: true, carried: carryoverAmount }
-          }
-          return { rolled: false, carried: 0 }
+          return { rolled: false }
         }
 
-        // Case 2: Create/re-issue target month statement
+        // Fresh calculation for the new month (no debt carryover from previous month)
         const calc = this.buildStudentMonthCalculation(snapshot, targetMonth, applyReservedCredits)
-        const totalAmount = calc.estimatedTotal + carryoverAmount
+        const totalAmount = calc.estimatedTotal
         const unitPrice = calc.unitPrice
         const status: 'issued' | 'paid' =
           totalAmount === 0 && calc.scheduledSessions > 0 ? 'paid' : 'issued'
@@ -4746,11 +4678,6 @@ export class TrainingService {
             ? studentStatementCode
             : `${codePrefix}${randomBytes(9).toString('hex')}`
 
-        const debtNote =
-          carryoverAmount > 0
-            ? `Cộng dồn nợ kỳ ${sourceMonth}: ${carryoverAmount.toLocaleString('vi-VN')}đ`
-            : null
-
         const statementData = {
           billingType: calc.mode,
           scheduledSessions: calc.scheduledSessions,
@@ -4764,12 +4691,12 @@ export class TrainingService {
           tuitionCreditApplied: calc.tuitionCreditApplied,
           cancelledSessionsAfterPayment: 0,
           baseTuitionAmount: calc.baseTuitionAmount,
-          carryoverAmount,
+          carryoverAmount: 0,
           unitPriceSnapshot: unitPrice,
           totalAmount,
           status,
           paidAt,
-          note: debtNote,
+          note: null,
         } satisfies Prisma.TuitionStatementUpdateInput
 
         const statement = targetSt
@@ -4801,7 +4728,7 @@ export class TrainingService {
           const itemDesc =
             calc.mode === 'private'
               ? `Học phí gói lớp riêng ${calc.scheduledSessions} buổi - ${s.studentCode}`
-              : `Học phí tháng ${targetMonth} - ${s.studentCode} (${calc.scheduledSessions} buổi theo lịch${calc.reservedDeductedCount > 0 ? `, trừ ${calc.reservedDeductedCount} buổi bảo lưu` : ''}${calc.extraUnpaidCount > 0 ? `, +${calc.extraUnpaidCount} buổi phát sinh` : ''}${carryoverAmount > 0 ? `, +nợ kỳ ${sourceMonth}` : ''})`
+              : `Học phí tháng ${targetMonth} - ${s.studentCode} (${calc.scheduledSessions} buổi theo lịch${calc.reservedDeductedCount > 0 ? `, trừ ${calc.reservedDeductedCount} buổi bảo lưu` : ''}${calc.extraUnpaidCount > 0 ? `, +${calc.extraUnpaidCount} buổi phát sinh` : ''})`
           const itemQty = Math.max(
             1,
             calc.scheduledSessions - calc.reservedDeductedCount + calc.extraUnpaidCount,
@@ -4856,34 +4783,18 @@ export class TrainingService {
           }
         }
 
-        if (prevUnpaid) {
-          await tx.tuitionStatement.update({
-            where: { id: prevUnpaid.id },
-            data: {
-              carriedOverToMonth: targetMonth,
-              note: prevUnpaid.note
-                ? `${prevUnpaid.note} | Đã cộng dồn sang ${targetMonth}`
-                : `Đã cộng dồn sang ${targetMonth}`,
-            },
-          })
-        }
-
-        return { rolled: true, carried: carryoverAmount }
+        return { rolled: true }
       })
 
       if (result.rolled) rolledOverCount += 1
-      if (result.carried > 0) {
-        carriedOverDebtCount += 1
-        carriedOverDebtAmount += result.carried
-      }
     }
 
     return {
       fromMonth: sourceMonth,
       month: targetMonth,
       rolledOverCount,
-      carriedOverDebtCount,
-      carriedOverDebtAmount,
+      carriedOverDebtCount: 0,
+      carriedOverDebtAmount: 0,
     }
   }
 
