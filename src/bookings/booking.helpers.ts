@@ -39,6 +39,8 @@ export interface SuggestedReplacement {
 
 export interface PreviewOccurrence {
   courtId: number;
+  courtName: string;
+  amount: number;
   date: string;
   dayLabel: string;
   timeStart: string;
@@ -51,6 +53,7 @@ export interface PreviewOccurrence {
 export type FixedScheduleBookingModeValue = 'occurrence_count' | 'date_range';
 
 export interface FixedScheduleRuleInput {
+  courtId?: number;
   dayOfWeek?: number;
   dayOfMonth?: number;
   timeStart: string;
@@ -62,6 +65,7 @@ export interface FixedScheduleRuleInput {
 }
 
 export interface GeneratedFixedOccurrence {
+  courtId?: number;
   date: Date;
   dateKey: string;
   dayLabel: string;
@@ -229,6 +233,7 @@ function normalizeFixedScheduleRules(input: {
     const isOneTimeRule = rule.repeat === false || Boolean(rule.specificDate);
 
     const normalizedRule: FixedScheduleRuleInput = {
+      ...(rule.courtId != null && { courtId: rule.courtId }),
       timeStart: rule.timeStart,
       timeEnd: rule.timeEnd,
       repeat: !isOneTimeRule,
@@ -321,6 +326,7 @@ function generateDailyOccurrences(
     rules.forEach((rule, ruleIndex) => {
       const date = new Date(cursor);
       occurrences.push({
+        courtId: rule.courtId,
         date,
         dateKey: formatDate(date),
         dayLabel: dayLabel(date),
@@ -351,6 +357,7 @@ function generateWeeklyOccurrences(
       if (cursor.getUTCDay() !== rule.dayOfWeek) return;
       const date = new Date(cursor);
       occurrences.push({
+        courtId: rule.courtId,
         date,
         dateKey: formatDate(date),
         dayLabel: dayLabel(date),
@@ -385,6 +392,7 @@ function generateMonthlyOccurrences(
       const date = new Date(Date.UTC(year, month, day));
       if (date < start || date > end) return;
       occurrences.push({
+        courtId: rule.courtId,
         date,
         dateKey: formatDate(date),
         dayLabel: dayLabel(date),
@@ -424,6 +432,7 @@ function generateOneTimeOccurrences(
       cursor = addDays(cursor, 7)
     ) {
       occurrences.push({
+        courtId: rule.courtId,
         date: new Date(cursor),
         dateKey: formatDate(cursor),
         dayLabel: dayLabel(cursor),

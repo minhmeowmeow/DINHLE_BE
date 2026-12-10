@@ -21,6 +21,8 @@ import {
   PaymentMethod,
 } from './dto/booking.dto';
 import {
+  DbClient,
+  FixedScheduleRuleInput,
   normalizeDate,
   formatDate,
   dayLabel,
@@ -31,6 +33,17 @@ import {
   PreviewOccurrence,
 } from './booking.helpers';
 import { lockCourts } from './court-training-schedule';
+
+const scheduleCourtSelect = {
+  id: true,
+  name: true,
+  type: true,
+  price: true,
+  branchId: true,
+  available: true,
+} satisfies Prisma.CourtSelect;
+
+type ScheduleCourt = Prisma.CourtGetPayload<{ select: typeof scheduleCourtSelect }>;
 
 // ═══════════════════════════════════════════════════════════════
 // SERVICE
@@ -46,25 +59,10 @@ export class FixedScheduleService {
 
   async preview(dto: FixedSchedulePreviewDto) {
     const plan = resolveFixedSchedulePlan(dto);
+    const courtIds = this.getScheduleCourtIds(dto.courtId, plan.rules);
+    const { primaryCourt: court, courtsById } = await this.getScheduleCourts(this.prisma, courtIds);
 
-    const court = await this.prisma.court.findUnique({
-      where: { id: dto.courtId },
-      select: {
-        id: true,
-        name: true,
-        type: true,
-        price: true,
-        available: true,
-        branchId: true,
-      },
-    });
-    if (!court) throw new NotFoundException('Sân không tồn tại');
-    if (!court.available) {
-      throw new BadRequestException('Sân hiện đang đóng cửa');
-    }
-
-    const dates = plan.occurrences.map((occurrence) => occurrence.date);
-    if (dates.length === 0) {
+    if (plan.occurrences.length === 0) {
       throw new BadRequestException('Không có buổi nào trong khoảng đã chọn');
     }
 
@@ -74,7 +72,7 @@ export class FixedScheduleService {
       plan.occurrences.map((occurrence) =>
         this.buildPreviewOccurrence(
           occurrence.date,
-          court,
+          courtsById.get(occurrence.courtId ?? dto.courtId)!,
           occurrence.hours,
           occurrence.timeStart,
           occurrence.timeEnd,
@@ -91,19 +89,11 @@ export class FixedScheduleService {
     ).length;
 
     const pricePerHour = Number(court.price);
-    const pricePerSession = pricePerHour * hours.length;
-    const billableCount = availableCount + replaceableCount;
     const estimatedTotal = occurrences.reduce((total, occurrence) => {
       if (occurrence.hasConflict && occurrence.suggestedReplacement === null) {
         return total;
       }
-      const sourceOccurrence = plan.occurrences.find(
-        (item) =>
-          item.dateKey === occurrence.date &&
-          item.timeStart === occurrence.timeStart &&
-          item.timeEnd === occurrence.timeEnd,
-      );
-      return total + pricePerHour * (sourceOccurrence?.hours.length ?? 0);
+      return total + occurrence.amount;
     }, 0);
 
     return {
@@ -217,6 +207,7 @@ export class FixedScheduleService {
 
   async confirm(dto: FixedScheduleConfirmDto, userId: string | null) {
     const plan = resolveFixedSchedulePlan(dto);
+    const courtIds = this.getScheduleCourtIds(dto.courtId, plan.rules);
 
     const billable = dto.decisions.filter(
       (d) =>
@@ -309,27 +300,16 @@ export class FixedScheduleService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      await lockCourts(tx, [
-        dto.courtId,
-        ...billable.map((decision) => decision.replaceWithCourtId ?? dto.courtId),
-      ]);
-      const originalCourt = await tx.court.findUnique({
-        where: { id: dto.courtId },
-        select: {
-          id: true,
-          name: true,
-          type: true,
-          price: true,
-          branchId: true,
-          available: true,
-        },
-      });
-      if (!originalCourt) throw new NotFoundException('Sân không tồn tại');
-      if (!originalCourt.available) {
-        throw new BadRequestException('Sân hiện đang đóng cửa');
+      const lockedCourts = new Set(courtIds);
+      for (const decision of billable) {
+        if (decision.action !== OccurrenceAction.KEEP) {
+          lockedCourts.add(decision.replaceWithCourtId!);
+        }
       }
+      await lockCourts(tx, [...lockedCourts]);
+      const { primaryCourt, courtsById } = await this.getScheduleCourts(tx, courtIds);
 
-      const pricePerHour = Number(originalCourt.price);
+      const pricePerHour = Number(primaryCourt.price);
       const totalAmount = billable.reduce((total, decision) => {
         const dateKey = formatDate(normalizeDate(decision.date));
         const occurrence =
@@ -348,7 +328,8 @@ export class FixedScheduleService {
           decision.customTimeEnd
             ? buildHourSlots(decision.customTimeStart, decision.customTimeEnd)
             : occurrence.hours;
-        return total + pricePerHour * hours.length;
+        const court = courtsById.get(occurrence.courtId ?? dto.courtId)!;
+        return total + Number(court.price) * hours.length;
       }, 0);
 
       const adjustmentLimit =
@@ -396,24 +377,24 @@ export class FixedScheduleService {
                 }),
               )!
             : occurrenceByDate.get(dateKey)!;
+        const originalCourt = courtsById.get(plannedOccurrence.courtId ?? dto.courtId)!;
+        const occurrencePricePerHour = Number(originalCourt.price);
         if (decision.action === OccurrenceAction.SKIP) {
           await this.handleSkipDecision(tx, fixedSchedule.id, decision, {
-            courtId: dto.courtId,
+            courtId: originalCourt.id,
             timeStart: plannedOccurrence.timeStart,
             timeEnd: plannedOccurrence.timeEnd,
-            pricePerHour,
+            pricePerHour: occurrencePricePerHour,
           });
           continue;
         }
 
-        const pricePerSession = pricePerHour * plannedOccurrence.hours.length;
         const result = await this.handleBillableDecision(tx, {
           decision,
           fixedScheduleId: fixedSchedule.id,
           originalCourt,
           hours: plannedOccurrence.hours,
-          pricePerHour,
-          pricePerSession,
+          pricePerHour: occurrencePricePerHour,
           customerName: dto.customerName,
           customerPhone: dto.customerPhone,
           customerEmail: dto.customerEmail,
@@ -467,6 +448,39 @@ export class FixedScheduleService {
         paymentMethod: dto.paymentMethod,
       };
     });
+  }
+
+  private getScheduleCourtIds(primaryCourtId: number, rules: FixedScheduleRuleInput[]) {
+    return [...new Set([primaryCourtId, ...rules.map((rule) => rule.courtId ?? primaryCourtId)])];
+  }
+
+  private async getScheduleCourts(db: DbClient, [primaryCourtId, ...otherCourtIds]: number[]) {
+    const primaryCourt = await db.court.findUnique({
+      where: { id: primaryCourtId },
+      select: scheduleCourtSelect,
+    });
+    if (!primaryCourt) throw new NotFoundException('Sân không tồn tại');
+    if (!primaryCourt.available) throw new BadRequestException('Sân hiện đang đóng cửa');
+
+    const courtsById = new Map([[primaryCourt.id, primaryCourt]]);
+    if (otherCourtIds.length > 0) {
+      const otherCourts = await db.court.findMany({
+        where: { id: { in: otherCourtIds } },
+        select: scheduleCourtSelect,
+      });
+      if (otherCourts.length !== otherCourtIds.length) {
+        throw new NotFoundException('Sân không tồn tại');
+      }
+      for (const court of otherCourts) {
+        if (court.branchId !== primaryCourt.branchId) {
+          throw new BadRequestException('Các sân phải cùng cơ sở');
+        }
+        if (!court.available) throw new BadRequestException(`${court.name} hiện đang đóng cửa`);
+        courtsById.set(court.id, court);
+      }
+    }
+
+    return { primaryCourt, courtsById };
   }
 
   // ───────────────────────────────────────────────────────────
@@ -528,16 +542,9 @@ export class FixedScheduleService {
         customTimeEnd?: string;
       };
       fixedScheduleId: string;
-      originalCourt: {
-        id: number;
-        name: string;
-        type: CourtType;
-        price: Prisma.Decimal;
-        branchId: number;
-      };
+      originalCourt: ScheduleCourt;
       hours: string[];
       pricePerHour: number;
-      pricePerSession: number;
       customerName: string;
       customerPhone: string;
       customerEmail?: string;
@@ -575,14 +582,7 @@ export class FixedScheduleService {
         ? originalCourt
         : await tx.court.findUnique({
             where: { id: targetCourtId },
-            select: {
-              id: true,
-              name: true,
-              type: true,
-              price: true,
-              branchId: true,
-              available: true,
-            },
+            select: scheduleCourtSelect,
           });
 
     if (!targetCourt)
@@ -597,7 +597,7 @@ export class FixedScheduleService {
       );
     }
 
-    if ('available' in targetCourt && targetCourt.available === false) {
+    if (!targetCourt.available) {
       throw new BadRequestException('Sân thay thế hiện đang đóng cửa');
     }
 
@@ -713,16 +713,20 @@ export class FixedScheduleService {
 
   private async buildPreviewOccurrence(
     date: Date,
-    originalCourt: {
-      id: number;
-      name: string;
-      type: CourtType;
-      branchId: number;
-    },
+    originalCourt: ScheduleCourt,
     hours: string[],
     timeStart: string,
     timeEnd: string,
   ): Promise<PreviewOccurrence> {
+    const occurrence = {
+      courtId: originalCourt.id,
+      courtName: originalCourt.name,
+      amount: Number(originalCourt.price) * hours.length,
+      date: formatDate(date),
+      dayLabel: dayLabel(date),
+      timeStart,
+      timeEnd,
+    };
     const conflicts = await checkSlotConflict(
       this.prisma,
       originalCourt.id,
@@ -732,11 +736,7 @@ export class FixedScheduleService {
 
     if (conflicts.length === 0) {
       return {
-        courtId: originalCourt.id,
-        date: formatDate(date),
-        dayLabel: dayLabel(date),
-        timeStart,
-        timeEnd,
+        ...occurrence,
         hasConflict: false,
         conflicts: [],
         suggestedReplacement: null,
@@ -752,11 +752,7 @@ export class FixedScheduleService {
     );
 
     return {
-      courtId: originalCourt.id,
-      date: formatDate(date),
-      dayLabel: dayLabel(date),
-      timeStart,
-      timeEnd,
+      ...occurrence,
       hasConflict: true,
       conflicts,
       suggestedReplacement: replacement

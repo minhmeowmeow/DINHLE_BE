@@ -60,6 +60,19 @@ type CancelBookingOptions = {
   notify?: boolean;
 };
 
+function summarizeFixedScheduleSlots(schedule: {
+  timeStart: string;
+  timeEnd: string;
+  occurrences: { timeStart: string; timeEnd: string; court: { name: string } }[];
+}) {
+  return {
+    courtNames: [...new Set(schedule.occurrences.map((occurrence) => occurrence.court.name))],
+    hasVariableHours: schedule.occurrences.some((occurrence) =>
+      occurrence.timeStart !== schedule.timeStart || occurrence.timeEnd !== schedule.timeEnd,
+    ),
+  };
+}
+
 @Injectable()
 export class BookingsService implements OnModuleInit {
   private readonly logger = new Logger(BookingsService.name);
@@ -1416,6 +1429,7 @@ export class BookingsService implements OnModuleInit {
             status: true,
             courtId: true,
             amountSnapshot: true,
+            court: { select: { name: true } },
           },
         },
         invoices: {
@@ -1448,6 +1462,7 @@ export class BookingsService implements OnModuleInit {
       totalAmountSnapshot: Number(s.totalAmountSnapshot),
       createdAt: s.createdAt,
       court: s.court,
+      ...summarizeFixedScheduleSlots(s),
       // Tóm tắt occurrences
       occurrenceSummary: {
         total: s.occurrences.length,
@@ -1462,6 +1477,7 @@ export class BookingsService implements OnModuleInit {
             id: o.id,
             date: formatDate(o.occurrenceDate),
             dayLabel: o.dayLabel,
+            courtName: o.court.name,
             timeStart: o.timeStart,
             timeEnd: o.timeEnd,
             status: o.status,
@@ -1526,6 +1542,7 @@ export class BookingsService implements OnModuleInit {
             status: true,
             courtId: true,
             amountSnapshot: true,
+            court: { select: { name: true } },
             booking: {
               select: { id: true, status: true },
             },
@@ -1576,6 +1593,7 @@ export class BookingsService implements OnModuleInit {
       totalAmountSnapshot: Number(s.totalAmountSnapshot),
       createdAt: s.createdAt,
       court: s.court,
+      ...summarizeFixedScheduleSlots(s),
       occurrenceSummary: {
         total: s.occurrences.length,
         scheduled: s.occurrences.filter((o) => o.status === 'scheduled').length,
@@ -1589,6 +1607,7 @@ export class BookingsService implements OnModuleInit {
             id: o.id,
             date: formatDate(o.occurrenceDate),
             dayLabel: o.dayLabel,
+            courtName: o.court.name,
             timeStart: o.timeStart,
             timeEnd: o.timeEnd,
             status: o.status,
@@ -1671,6 +1690,7 @@ export class BookingsService implements OnModuleInit {
             status: true,
             courtId: true,
             amountSnapshot: true,
+            pricePerHourSnapshot: true,
             court: { select: { id: true, name: true } },
             booking: {
               select: { id: true, status: true, amount: true },
@@ -1743,6 +1763,7 @@ export class BookingsService implements OnModuleInit {
       totalAmountSnapshot: Number(schedule.totalAmountSnapshot),
       createdAt: schedule.createdAt,
       court: schedule.court,
+      ...summarizeFixedScheduleSlots(schedule),
       occurrences: schedule.occurrences.map((o) => ({
         id: o.id,
         date: formatDate(o.occurrenceDate),
@@ -1753,6 +1774,7 @@ export class BookingsService implements OnModuleInit {
         courtId: o.courtId,
         courtName: o.court?.name || schedule.court.name,
         amountSnapshot: Number(o.amountSnapshot),
+        pricePerHourSnapshot: Number(o.pricePerHourSnapshot),
         bookingId: o.booking?.id || null,
         bookingStatus: o.booking?.status || null,
         checkinQrValue: o.booking ? this.buildFixedOccurrenceQrValue(o.id) : null,

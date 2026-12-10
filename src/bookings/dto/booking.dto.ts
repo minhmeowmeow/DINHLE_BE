@@ -245,6 +245,11 @@ export class CancelBookingDto {
  */
 export class FixedScheduleRuleDto {
   @IsInt()
+  @Min(1)
+  @IsOptional()
+  courtId?: number;
+
+  @IsInt()
   @Min(0)
   @Max(6)
   @IsOptional()
