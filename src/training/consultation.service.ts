@@ -27,7 +27,7 @@ export class ConsultationService {
         },
       }),
       this.prisma.trainingClass.findMany({
-        where: { isActive: true, branch: { isActive: true } },
+        where: { isActive: true, groupType: null, branch: { isActive: true } },
         orderBy: [{ classType: 'asc' }, { audience: 'asc' }, { id: 'asc' }],
         select: {
           id: true,
