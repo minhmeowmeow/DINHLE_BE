@@ -1,5 +1,6 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import * as crypto from 'crypto';
+import { isIP } from 'node:net';
 
 const CAPTCHA_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 phút
@@ -23,6 +24,43 @@ export class CaptchaService {
   constructor() {
     const timer = setInterval(() => this.pruneNonces(), 60_000);
     timer.unref?.();
+  }
+
+  private hCaptchaConfig() {
+    const siteKey = process.env.HCAPTCHA_SITE_KEY?.trim();
+    const secret = process.env.HCAPTCHA_SECRET_KEY?.trim();
+    if (!siteKey && !secret) return null;
+    if (!siteKey || !secret) {
+      throw new ServiceUnavailableException('Xác minh bảo mật tạm thời chưa khả dụng.');
+    }
+    return { siteKey, secret };
+  }
+
+  private async verifyHCaptcha(rawToken: string, clientIp: string, config: { siteKey: string; secret: string }) {
+    if (rawToken.includes('::')) {
+      throw new ForbiddenException('Vui lòng tải lại biểu mẫu và hoàn tất xác minh hCaptcha.');
+    }
+
+    const body = new URLSearchParams({ secret: config.secret, response: rawToken, sitekey: config.siteKey });
+    if (isIP(clientIp)) body.set('remoteip', clientIp);
+
+    let result: { success?: unknown } | null;
+    try {
+      const response = await fetch('https://api.hcaptcha.com/siteverify', {
+        method: 'POST',
+        body,
+        signal: AbortSignal.timeout(10_000),
+        redirect: 'error',
+      });
+      if (!response.ok) throw new Error(`hCaptcha HTTP ${response.status}`);
+      result = await response.json();
+    } catch {
+      throw new ServiceUnavailableException('Không thể xác minh hCaptcha lúc này. Vui lòng thử lại.');
+    }
+
+    if (result?.success !== true) {
+      throw new ForbiddenException('Xác minh hCaptcha không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.');
+    }
   }
 
   private getSecret(): string {
@@ -145,7 +183,10 @@ export class CaptchaService {
   }
 
   createChallenge(action: string, clientIp: string) {
-    const cleanAction = (action || 'general').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'general';
+    const cleanAction = (typeof action === 'string' ? action : '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'general';
+    const hCaptcha = this.hCaptchaConfig();
+    if (hCaptcha) return { mode: 'hcaptcha' as const, siteKey: hCaptcha.siteKey, action: cleanAction };
+
     if (process.env.TURNSTILE_SECRET_KEY && process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY) {
       return {
         mode: 'turnstile' as const,
@@ -182,6 +223,9 @@ export class CaptchaService {
     if (!rawToken || typeof rawToken !== 'string' || rawToken.length > 4096) {
       throw new ForbiddenException('Vui lòng nhập mã xác minh bảo mật (CAPTCHA)');
     }
+
+    const hCaptcha = this.hCaptchaConfig();
+    if (hCaptcha) return this.verifyHCaptcha(rawToken, clientIp, hCaptcha);
 
     // Mode A: Cloudflare Turnstile (nếu cấu hình TURNSTILE_SECRET_KEY)
     if (process.env.TURNSTILE_SECRET_KEY && !rawToken.includes('::')) {

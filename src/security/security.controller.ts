@@ -12,11 +12,7 @@ export class SecurityController {
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
   @Get('captcha')
   getCaptcha(@Query('action') action = 'general', @Req() req: any) {
-    const xff = req.headers?.['x-forwarded-for'];
-    const clientIp =
-      typeof xff === 'string' && xff.trim()
-        ? xff.split(',')[0].trim()
-        : req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
     return this.captchaService.createChallenge(action, clientIp);
   }
 }

@@ -27,17 +27,10 @@ export class CaptchaGuard implements CanActivate {
     const req = context.switchToHttp().getRequest();
     const headerToken = req.headers?.['x-captcha-token'];
     const token = Array.isArray(headerToken) ? headerToken[0] : headerToken;
-    const clientIp = this.extractClientIp(req);
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
 
     await this.captchaService.verifyToken(token, action, clientIp);
     return true;
   }
 
-  private extractClientIp(req: any): string {
-    const xff = req.headers?.['x-forwarded-for'];
-    if (typeof xff === 'string' && xff.trim()) {
-      return xff.split(',')[0].trim();
-    }
-    return req.ip || req.socket?.remoteAddress || 'unknown';
-  }
 }

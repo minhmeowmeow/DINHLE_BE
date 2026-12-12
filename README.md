@@ -44,6 +44,17 @@ $ npm run start:dev
 $ npm run start:prod
 ```
 
+## hCaptcha configuration
+
+Add the frontend domains to the site in the hCaptcha dashboard. Configure both variables on the backend:
+
+```env
+HCAPTCHA_SITE_KEY=
+HCAPTCHA_SECRET_KEY=
+```
+
+The frontend reads the public site key from `GET /api/security/captcha`. Keep the secret in the backend environment. hCaptcha takes priority when both keys are set. If neither key is set, the existing CAPTCHA configuration is used. Use separate keys for production and testing.
+
 ## SePay configuration
 
 Set these backend environment variables before using SePay for court booking payments:
